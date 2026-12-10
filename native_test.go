@@ -1,0 +1,182 @@
+package xraynode_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	xraynode "github.com/PapilioVPN/xray-node-bridge"
+)
+
+func TestNativeLifecycle(t *testing.T) {
+	daemon, binary := os.Getenv("XRAY_NODE_TEST_BINARY"), os.Getenv("XRAY_TEST_BINARY")
+	if daemon == "" || binary == "" {
+		t.Skip("set XRAY_NODE_TEST_BINARY and XRAY_TEST_BINARY to absolute paths")
+	}
+
+	dir := socketDir(t)
+	socket := filepath.Join(dir, "api.sock")
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "through Xray")
+	}))
+	t.Cleanup(target.Close)
+	proxy, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxyAddr := proxy.Addr().String()
+	port := proxy.Addr().(*net.TCPAddr).Port
+	_ = proxy.Close()
+
+	config := filepath.Join(dir, "xray.json")
+	data := fmt.Sprintf(`{"inbounds":[{"listen":"127.0.0.1","port":%d,
+		"protocol":"dokodemo-door","settings":{"address":"127.0.0.1","port":%d,"network":"tcp"}}],
+		"outbounds":[{"protocol":"freedom"}]}`, port, target.Listener.Addr().(*net.TCPAddr).Port)
+	if err := os.WriteFile(config, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(daemon, "-id", "sample", "-xray", binary, "-config", config, "-socket", socket)
+	cmd.Stdout = os.Stderr
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	joined := false
+	t.Cleanup(func() {
+		if !joined {
+			_ = cmd.Process.Signal(syscall.SIGTERM)
+			select {
+			case <-done:
+			case <-time.After(8 * time.Second):
+				_ = cmd.Process.Kill()
+				<-done
+				t.Error("daemon did not join during cleanup")
+			}
+		}
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	direct, err := xraynode.New(socket, "sample")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(direct.CloseIdleConnections)
+	eventually(t, ctx, func() bool {
+		status, err := direct.Status(ctx)
+		return err == nil && status.State == xraynode.Stopped && status.EngineVersion == "26.11.9"
+	})
+
+	// Forward Start to the real daemon, then close the connection without a reply.
+	var forwarded atomic.Int32
+	failureSocket := filepath.Join(dir, "failure.sock")
+	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+	}}
+	t.Cleanup(transport.CloseIdleConnections)
+	serveSocket(t, failureSocket, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		forwarded.Add(1)
+		req, err := http.NewRequestWithContext(r.Context(), r.Method, "http://xray-node"+r.URL.Path, nil)
+		if err == nil {
+			var reply *http.Response
+			reply, err = transport.RoundTrip(req)
+			if err == nil {
+				_, err = io.Copy(io.Discard, reply.Body)
+				_ = reply.Body.Close()
+			}
+		}
+		if err != nil {
+			t.Error(err)
+		}
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_ = conn.Close()
+	}))
+	failure, _ := xraynode.New(failureSocket, "sample")
+	t.Cleanup(failure.CloseIdleConnections)
+	if _, err := failure.Start(ctx); err == nil {
+		t.Fatal("expected a lost Start reply")
+	}
+	state, err := direct.Status(ctx)
+	if err != nil || state.State != xraynode.Running || state.PID <= 0 ||
+		state.ExecutionID == "" || forwarded.Load() != 1 {
+		t.Fatalf("readback: %+v, %v, forwarded %d", state, err, forwarded.Load())
+	}
+
+	httpClient := &http.Client{Timeout: 250 * time.Millisecond}
+	eventually(t, ctx, func() bool {
+		r, err := httpClient.Get("http://" + proxyAddr)
+		if err != nil {
+			return false
+		}
+		defer r.Body.Close()
+		body, err := io.ReadAll(io.LimitReader(r.Body, 100))
+		return err == nil && r.StatusCode == 200 && string(body) == "through Xray"
+	})
+	httpClient.CloseIdleConnections()
+
+	stopped, err := direct.Stop(ctx, state.ExecutionID)
+	if err != nil || stopped.State != xraynode.Stopped || stopped.FinishedAt.IsZero() {
+		t.Fatalf("stop: %+v, %v", stopped, err)
+	}
+	if err := syscall.Kill(state.PID, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Fatalf("Xray not reaped: %v", err)
+	}
+	started, err := direct.Start(ctx)
+	if err != nil || started.ExecutionID == state.ExecutionID {
+		t.Fatalf("new execution: %+v, %v", started, err)
+	}
+	var api *xraynode.APIError
+	if _, err := direct.Stop(ctx, state.ExecutionID); !errors.As(err, &api) || api.Code != "execution_changed" {
+		t.Fatalf("stale stop: %v", err)
+	}
+
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		joined = true
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("daemon shutdown timed out")
+	}
+	if err := syscall.Kill(started.PID, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Fatalf("child not reaped on shutdown: %v", err)
+	}
+	if _, err := os.Lstat(socket); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("management socket was not removed: %v", err)
+	}
+}
+
+func eventually(t *testing.T, ctx context.Context, check func() bool) {
+	t.Helper()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for !check() {
+		select {
+		case <-ctx.Done():
+			t.Fatal("condition not reached:", ctx.Err())
+		case <-tick.C:
+		}
+	}
+}
