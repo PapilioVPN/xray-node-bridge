@@ -33,6 +33,10 @@ return err
 `client.BackendStats(ctx)` آمار اجرای فرایند مدیریت‌شده را از همان اتصال‌ها
 می‌خواند.
 
+از Xray Node 0.1.0-alpha.5 به بعد، `client.ReadTraffic(ctx, selection)` و
+`client.ResetTraffic(ctx, selection)` شمارنده‌های گروهی یا نام‌دار را از
+همان کلاینت می‌گیرند. reset تأییدنشده را خودکار تکرار نکنید.
+
 با Go 1.26.11 یا جدیدتر، `GOWORK=off go test -race ./...` را اجرا کنید. برای
 تست واقعی، مسیرهای مطلق سرویس ساخته‌شده و Xray رسمی v26.11.9 را به‌ترتیب در
 `XRAY_NODE_TEST_BINARY` و `XRAY_TEST_BINARY` تنظیم کنید. تست‌ها از سوکت موقت

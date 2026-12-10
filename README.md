@@ -34,6 +34,10 @@ With Xray Node 0.1.0-alpha.4 or newer and its native stats socket configured,
 `client.BackendStats(ctx)` reads the managed process runtime counters over
 the same connection pool.
 
+With Xray Node 0.1.0-alpha.5 or newer, `client.ReadTraffic(ctx, selection)`
+and `client.ResetTraffic(ctx, selection)` expose the six named/group traffic
+selections through the same client. Do not replay an unconfirmed reset.
+
 Use Go 1.26.11 or newer. Run `GOWORK=off go test -race ./...`. To exercise a
 real daemon, set `XRAY_NODE_TEST_BINARY` to an absolute path to the built
 daemon and `XRAY_TEST_BINARY` to an absolute path to official Xray v26.11.9,

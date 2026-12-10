@@ -101,6 +101,11 @@ func (c *Client) Stop(ctx context.Context, executionID string) (Status, error) {
 }
 
 func (c *Client) request(ctx context.Context, method, url string) ([]byte, error) {
+	const maxReply = 16 << 10
+	return c.requestBounded(ctx, method, url, maxReply)
+}
+
+func (c *Client) requestBounded(ctx context.Context, method, url string, maxReply int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, url, nil)
 	if err != nil {
 		return nil, err
@@ -110,12 +115,11 @@ func (c *Client) request(ctx context.Context, method, url string) ([]byte, error
 		return nil, err
 	}
 	defer reply.Body.Close()
-	const maxReply = 16 << 10
 	data, err := io.ReadAll(io.LimitReader(reply.Body, maxReply+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > maxReply {
+	if int64(len(data)) > maxReply {
 		return nil, errors.New("Xray Node reply exceeds size limit")
 	}
 	if reply.StatusCode != http.StatusOK {

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,9 +42,12 @@ func TestNativeLifecycle(t *testing.T) {
 	_ = proxy.Close()
 
 	config := filepath.Join(dir, "xray.json")
-	data := fmt.Sprintf(`{"stats":{},"api":{"tag":"stats","listen":%q,"services":["StatsService"]},"inbounds":[{"listen":"127.0.0.1","port":%d,
-		"protocol":"dokodemo-door","settings":{"address":"127.0.0.1","port":%d,"network":"tcp"}}],
-		"outbounds":[{"protocol":"freedom"}]}`, nativeSocket, port, target.Listener.Addr().(*net.TCPAddr).Port)
+	data := fmt.Sprintf(`{"stats":{},"api":{"tag":"stats","listen":%q,"services":["StatsService"]},
+		"policy":{"levels":{"0":{"statsUserUplink":true,"statsUserDownlink":true}},"system":{"statsInboundUplink":true,
+		"statsInboundDownlink":true,"statsOutboundUplink":true,"statsOutboundDownlink":true}},
+		"inbounds":[{"tag":"proxy-in","listen":"127.0.0.1","port":%d,"protocol":"http",
+		"settings":{"accounts":[{"user":"subscriber@example.org","pass":"local-test"}]}}],
+		"outbounds":[{"tag":"direct-out","protocol":"freedom"}]}`, nativeSocket, port)
 	if err := os.WriteFile(config, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +100,7 @@ func TestNativeLifecycle(t *testing.T) {
 	t.Cleanup(transport.CloseIdleConnections)
 	serveSocket(t, failureSocket, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		forwarded.Add(1)
-		req, err := http.NewRequestWithContext(r.Context(), r.Method, "http://xray-node"+r.URL.Path, nil)
+		req, err := http.NewRequestWithContext(r.Context(), r.Method, "http://xray-node"+r.URL.RequestURI(), nil)
 		if err == nil {
 			var reply *http.Response
 			reply, err = transport.RoundTrip(req)
@@ -126,21 +130,41 @@ func TestNativeLifecycle(t *testing.T) {
 		t.Fatalf("readback: %+v, %v, forwarded %d", state, err, forwarded.Load())
 	}
 
-	httpClient := &http.Client{Timeout: 250 * time.Millisecond}
-	eventually(t, ctx, func() bool {
-		r, err := httpClient.Get("http://" + proxyAddr)
+	httpClient := &http.Client{
+		Timeout: 250 * time.Millisecond,
+		Transport: &http.Transport{Proxy: http.ProxyURL(&url.URL{
+			Scheme: "http", Host: proxyAddr, User: url.UserPassword("subscriber@example.org", "local-test"),
+		})},
+	}
+	t.Cleanup(httpClient.CloseIdleConnections)
+	passTraffic := func() bool {
+		r, err := httpClient.Get(target.URL)
 		if err != nil {
 			return false
 		}
 		defer r.Body.Close()
 		body, err := io.ReadAll(io.LimitReader(r.Body, 100))
 		return err == nil && r.StatusCode == 200 && string(body) == "through Xray"
+	}
+	eventually(t, ctx, passTraffic)
+	assertNativeTraffic(t, ctx, direct, state.ExecutionID, func() {
+		eventually(t, ctx, passTraffic)
 	})
 	for range 20 {
 		sample, err := direct.BackendStats(ctx)
 		if err != nil || sample.ExecutionID != state.ExecutionID || sample.Goroutines == 0 || sample.SysBytes == 0 {
 			t.Fatalf("backend stats: %+v, %v", sample, err)
 		}
+	}
+
+	eventually(t, ctx, passTraffic)
+	selected := xraynode.TrafficSelection{Scope: xraynode.UserTraffic}
+	if _, err := failure.ResetTraffic(ctx, selected); err == nil {
+		t.Fatal("expected a lost traffic reset reply")
+	}
+	counters, err := direct.ReadTraffic(ctx, selected)
+	if err != nil || len(counters.Counters) != 2 || !hasTraffic(counters.Counters, "subscriber@example.org", false) || forwarded.Load() != 2 {
+		t.Fatalf("lost reset: sample %+v, error %v, forwarded %d", counters, err, forwarded.Load())
 	}
 
 	check := exec.CommandContext(ctx, daemon, "check-config", "--xray", binary, "--config", config)
@@ -205,4 +229,51 @@ func eventually(t *testing.T, ctx context.Context, check func() bool) {
 		case <-tick.C:
 		}
 	}
+}
+
+func assertNativeTraffic(t *testing.T, ctx context.Context, client *xraynode.Client, execution string, generate func()) {
+	t.Helper()
+	cases := []struct {
+		scope xraynode.TrafficScope
+		name  string
+	}{
+		{xraynode.UserTraffic, "subscriber@example.org"},
+		{xraynode.InboundTraffic, "proxy-in"},
+		{xraynode.OutboundTraffic, "direct-out"},
+	}
+	for _, tc := range cases {
+		for _, name := range []*string{nil, &tc.name} {
+			generate()
+			selection := xraynode.TrafficSelection{Scope: tc.scope, Name: name}
+			eventually(t, ctx, func() bool {
+				observed, err := client.ReadTraffic(ctx, selection)
+				return err == nil && observed.ExecutionID == execution && hasTraffic(observed.Counters, tc.name, true)
+			})
+			reset, err := client.ResetTraffic(ctx, selection)
+			if err != nil || reset.ExecutionID != execution || !hasTraffic(reset.Counters, tc.name, true) {
+				t.Fatalf("reset for %s/%v: %+v, %v", tc.scope, name, reset, err)
+			}
+			after, err := client.ReadTraffic(ctx, selection)
+			if err != nil || !hasTraffic(after.Counters, tc.name, false) {
+				t.Fatalf("reset not applied to %s/%v: %+v, %v", tc.scope, name, after, err)
+			}
+		}
+	}
+	missing := "unknown-inbound"
+	empty, err := client.ReadTraffic(ctx, xraynode.TrafficSelection{Scope: xraynode.InboundTraffic, Name: &missing})
+	if err != nil || len(empty.Counters) != 0 {
+		t.Fatalf("missing counter: %+v, %v", empty, err)
+	}
+}
+
+func hasTraffic(counters []xraynode.TrafficCounter, name string, positive bool) bool {
+	var up, down bool
+	for _, c := range counters {
+		if c.Name != name || c.Link != "traffic" || (positive && c.Value <= 0) || (!positive && c.Value != 0) {
+			continue
+		}
+		up = up || c.Type == "uplink"
+		down = down || c.Type == "downlink"
+	}
+	return up && down
 }
