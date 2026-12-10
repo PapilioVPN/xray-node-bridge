@@ -84,11 +84,11 @@ func (c *Client) CloseIdleConnections() { c.http.CloseIdleConnections() }
 // Start acknowledges process creation, not readiness. On transport failure,
 // read Status before deciding whether another start is appropriate.
 func (c *Client) Start(ctx context.Context) (Status, error) {
-	return c.request(ctx, http.MethodPost, c.baseURL+"/executions")
+	return c.requestStatus(ctx, http.MethodPost, c.baseURL+"/executions")
 }
 
 func (c *Client) Status(ctx context.Context) (Status, error) {
-	return c.request(ctx, http.MethodGet, c.baseURL)
+	return c.requestStatus(ctx, http.MethodGet, c.baseURL)
 }
 
 // Stop targets the execution returned by Start or Status. Expiry of ctx does
@@ -97,26 +97,26 @@ func (c *Client) Stop(ctx context.Context, executionID string) (Status, error) {
 	if !executionPattern.MatchString(executionID) {
 		return Status{}, errors.New("invalid execution ID")
 	}
-	return c.request(ctx, http.MethodDelete, c.baseURL+"/executions/"+executionID)
+	return c.requestStatus(ctx, http.MethodDelete, c.baseURL+"/executions/"+executionID)
 }
 
-func (c *Client) request(ctx context.Context, method, url string) (Status, error) {
+func (c *Client) request(ctx context.Context, method, url string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, url, nil)
 	if err != nil {
-		return Status{}, err
+		return nil, err
 	}
 	reply, err := c.http.Do(req)
 	if err != nil {
-		return Status{}, err
+		return nil, err
 	}
 	defer reply.Body.Close()
 	const maxReply = 16 << 10
 	data, err := io.ReadAll(io.LimitReader(reply.Body, maxReply+1))
 	if err != nil {
-		return Status{}, err
+		return nil, err
 	}
 	if len(data) > maxReply {
-		return Status{}, errors.New("Xray Node reply exceeds size limit")
+		return nil, errors.New("Xray Node reply exceeds size limit")
 	}
 	if reply.StatusCode != http.StatusOK {
 		var body struct {
@@ -125,7 +125,15 @@ func (c *Client) request(ctx context.Context, method, url string) (Status, error
 		if json.Unmarshal(data, &body) != nil || body.Code == "" {
 			body.Code = "unexpected_response"
 		}
-		return Status{}, &APIError{StatusCode: reply.StatusCode, Code: body.Code}
+		return nil, &APIError{StatusCode: reply.StatusCode, Code: body.Code}
+	}
+	return data, nil
+}
+
+func (c *Client) requestStatus(ctx context.Context, method, url string) (Status, error) {
+	data, err := c.request(ctx, method, url)
+	if err != nil {
+		return Status{}, err
 	}
 	var status Status
 	if err := json.Unmarshal(data, &status); err != nil {

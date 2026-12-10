@@ -30,6 +30,10 @@ Transport errors may follow an applied mutation. The client does not retry
 mutations. Server error replies have type `*xraynode.APIError`.
 The module has not been published in this increment.
 
+With Xray Node 0.1.0-alpha.4 or newer and its native stats socket configured,
+`client.BackendStats(ctx)` reads the managed process runtime counters over
+the same connection pool.
+
 Use Go 1.26.11 or newer. Run `GOWORK=off go test -race ./...`. To exercise a
 real daemon, set `XRAY_NODE_TEST_BINARY` to an absolute path to the built
 daemon and `XRAY_TEST_BINARY` to an absolute path to official Xray v26.11.9,

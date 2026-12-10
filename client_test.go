@@ -79,3 +79,21 @@ func TestClientErrors(t *testing.T) {
 		t.Fatalf("expected deadline, got %v", err)
 	}
 }
+
+func TestBackendStatsPreserveWideCounters(t *testing.T) {
+	path := filepath.Join(socketDir(t), "api.sock")
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/instances/test/backend-stats", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"instance_id":"test","execution_id":"NP3DCNAX2YZUTLBVSY3DFYRO2M","alloc_bytes":"18446744073709551615","uptime_seconds":9}`)
+	})
+	serveSocket(t, path, mux)
+	client, err := xraynode.New(path, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseIdleConnections()
+	got, err := client.BackendStats(t.Context())
+	if err != nil || got.AllocBytes != ^uint64(0) || got.UptimeSeconds != 9 {
+		t.Fatalf("stats %+v, error %v", got, err)
+	}
+}

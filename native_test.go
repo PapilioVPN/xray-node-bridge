@@ -27,6 +27,7 @@ func TestNativeLifecycle(t *testing.T) {
 
 	dir := socketDir(t)
 	socket := filepath.Join(dir, "api.sock")
+	nativeSocket := filepath.Join(dir, "native.sock")
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "through Xray")
 	}))
@@ -40,14 +41,14 @@ func TestNativeLifecycle(t *testing.T) {
 	_ = proxy.Close()
 
 	config := filepath.Join(dir, "xray.json")
-	data := fmt.Sprintf(`{"inbounds":[{"listen":"127.0.0.1","port":%d,
+	data := fmt.Sprintf(`{"stats":{},"api":{"tag":"stats","listen":%q,"services":["StatsService"]},"inbounds":[{"listen":"127.0.0.1","port":%d,
 		"protocol":"dokodemo-door","settings":{"address":"127.0.0.1","port":%d,"network":"tcp"}}],
-		"outbounds":[{"protocol":"freedom"}]}`, port, target.Listener.Addr().(*net.TCPAddr).Port)
+		"outbounds":[{"protocol":"freedom"}]}`, nativeSocket, port, target.Listener.Addr().(*net.TCPAddr).Port)
 	if err := os.WriteFile(config, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
 
-	cmd := exec.Command(daemon, "-id", "sample", "-xray", binary, "-config", config, "-socket", socket)
+	cmd := exec.Command(daemon, "-id", "sample", "-xray", binary, "-config", config, "-socket", socket, "-api-socket", nativeSocket)
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
@@ -80,6 +81,11 @@ func TestNativeLifecycle(t *testing.T) {
 		status, err := direct.Status(ctx)
 		return err == nil && status.State == xraynode.Stopped && status.EngineVersion == "26.11.9"
 	})
+
+	var statsAPI *xraynode.APIError
+	if _, err := direct.BackendStats(ctx); !errors.As(err, &statsAPI) || statsAPI.Code != "instance_not_running" {
+		t.Fatalf("backend stats before start: %v", err)
+	}
 
 	// Forward Start to the real daemon, then close the connection without a reply.
 	var forwarded atomic.Int32
@@ -130,6 +136,22 @@ func TestNativeLifecycle(t *testing.T) {
 		body, err := io.ReadAll(io.LimitReader(r.Body, 100))
 		return err == nil && r.StatusCode == 200 && string(body) == "through Xray"
 	})
+	for range 20 {
+		sample, err := direct.BackendStats(ctx)
+		if err != nil || sample.ExecutionID != state.ExecutionID || sample.Goroutines == 0 || sample.SysBytes == 0 {
+			t.Fatalf("backend stats: %+v, %v", sample, err)
+		}
+	}
+
+	check := exec.CommandContext(ctx, daemon, "check-config", "--xray", binary, "--config", config)
+	if output, err := check.CombinedOutput(); err != nil {
+		t.Fatalf("check config during live execution: %v, %s", err, output)
+	}
+	sample, err := direct.BackendStats(ctx)
+	if err != nil || sample.ExecutionID != state.ExecutionID {
+		t.Fatalf("config check changed the live execution: %+v, %v", sample, err)
+	}
+
 	httpClient.CloseIdleConnections()
 
 	stopped, err := direct.Stop(ctx, state.ExecutionID)
@@ -139,6 +161,10 @@ func TestNativeLifecycle(t *testing.T) {
 	if err := syscall.Kill(state.PID, 0); !errors.Is(err, syscall.ESRCH) {
 		t.Fatalf("Xray not reaped: %v", err)
 	}
+	if _, err := direct.BackendStats(ctx); !errors.As(err, &statsAPI) || statsAPI.Code != "instance_not_running" {
+		t.Fatalf("backend stats after stop: %v", err)
+	}
+
 	started, err := direct.Start(ctx)
 	if err != nil || started.ExecutionID == state.ExecutionID {
 		t.Fatalf("new execution: %+v, %v", started, err)
