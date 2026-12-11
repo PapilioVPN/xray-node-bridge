@@ -1,0 +1,34 @@
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  GOWORK: 'off'
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/setup-go@4dc6199c7b1a012772edbd06daecab0f50c9053c # v6.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Check public packages against the released Xray Node
+        shell: bash
+        run: |
+          fixture="$RUNNER_TEMP/bridge-fixture"
+          bash scripts/ci/native-fixture.sh "$fixture"
+          curl -fsSL --retry 2 --max-time 30 \
+            https://raw.githubusercontent.com/PapilioVPN/xray-node/e0319817ac4fc1e326057cc3af83dee97bca998e/internal/grpcapi/nodev1/node.proto |
+            cmp - internal/grpcapi/nodev1/node.proto
+          export XRAY_NODE_TEST_BINARY="$fixture/xray-node/bin/xray-node"
+          export XRAY_TEST_BINARY="$fixture/xray-node/bin/xray"
+          bash scripts/ci/check.sh
+          XRAY_NODE_TEST_TRANSPORT=grpc go test -race -count=1 ./integration
