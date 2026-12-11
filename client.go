@@ -20,8 +20,16 @@ type Client struct {
 
 // New prepares a client for a Unix management socket. It does not dial.
 func New(socket string) (*Client, error) {
+	httpClient, err := unixHTTPClient(socket)
+	if err != nil {
+		return nil, err
+	}
+	return &Client{http: httpClient}, nil
+}
+
+func unixHTTPClient(socket string) (*http.Client, error) {
 	if !filepath.IsAbs(socket) {
-		return nil, errors.New("Xray Node socket path must be absolute")
+		return nil, errors.New("node socket path must be absolute")
 	}
 	dialer := net.Dialer{Timeout: 3 * time.Second}
 	transport := &http.Transport{
@@ -32,9 +40,9 @@ func New(socket string) (*Client, error) {
 		IdleConnTimeout:       30 * time.Second,
 		MaxIdleConnsPerHost:   4,
 	}
-	return &Client{http: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
+	return &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
-	}}}, nil
+	}}, nil
 }
 
 // CloseIdleConnections releases pooled idle sockets without interrupting streams.
@@ -104,6 +112,10 @@ func (c *Client) info(ctx context.Context, method, path string, body *StartReque
 }
 
 func (c *Client) call(ctx context.Context, method, path string, input *StartRequest, want int) (*http.Response, error) {
+	return request(ctx, c.http, method, "http://xray-node/v1"+path, input, want)
+}
+
+func request(ctx context.Context, client *http.Client, method, endpoint string, input *StartRequest, want int) (*http.Response, error) {
 	var body io.Reader
 	if input != nil {
 		data, err := json.Marshal(input)
@@ -112,14 +124,14 @@ func (c *Client) call(ctx context.Context, method, path string, input *StartRequ
 		}
 		body = bytes.NewReader(data)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "http://xray-node/v1"+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil {
 		return nil, err
 	}
 	if input != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	r, err := c.http.Do(req)
+	r, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}

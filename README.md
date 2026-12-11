@@ -55,6 +55,8 @@ The client provides `Start`, `BaseInfo`, `Stop`, and `Logs` over the daemon's
 private Unix socket. Close each log stream when done. After a lost Start reply,
 check BaseInfo before making a new request.
 
+See [statistics](docs/statistics.md) for traffic reads and resets, online addresses, latency, and host and engine samples.
+
 ## License
 
 [GNU General Public License version 3](LICENSE)

@@ -56,26 +56,26 @@ func TestManagedDatagramTransportTraffic(t *testing.T) {
 		return map[string]any{"network": protocol, "security": "tls", "tlsSettings": tlsClient, protocol + "Settings": settings}
 	}
 	scenarios := []struct {
-		name                string
+		name, onlineIP      string
 		port                int
 		user                xraynode.Proxies
 		in, out             map[string]any
 		inStream, outStream map[string]any
 	}{
 		{
-			name: "hysteria", port: fixtureUDPPort(t),
+			name: "hysteria", onlineIP: "127.0.0.2", port: fixtureUDPPort(t),
 			user: xraynode.Proxies{Hysteria: &xraynode.Hysteria{Auth: password}},
 			in:   map[string]any{"version": 2}, out: map[string]any{"version": 2},
 			inStream: inboundStream("hysteria"), outStream: outboundStream("hysteria", map[string]any{"version": 2, "auth": password}),
 		},
 		{
-			name: "masque", port: fixtureUDPPort(t),
+			name: "masque", onlineIP: "198.51.100.2", port: fixtureUDPPort(t),
 			user: xraynode.Proxies{MASQUE: &xraynode.MASQUE{Pass: password}},
 			in:   map[string]any{"address": []string{"198.51.100.1/24"}}, out: map[string]any{},
 			inStream: inboundStream("masque"), outStream: outboundStream("masque", map[string]any{"user": email, "pass": password}),
 		},
 		{
-			name: "wireguard", port: fixtureUDPPort(t),
+			name: "wireguard", onlineIP: "198.51.100.2", port: fixtureUDPPort(t),
 			user: xraynode.Proxies{WireGuard: &xraynode.WireGuard{PublicKey: hex.EncodeToString(peerKey.PublicKey().Bytes()), PeerIPs: []string{"198.51.100.2/32"}}},
 			in:   map[string]any{"secretKey": hex.EncodeToString(serverKey.Bytes()), "address": []string{"198.51.100.1/24"}},
 			out:  map[string]any{"secretKey": hex.EncodeToString(peerKey.Bytes()), "address": []string{"198.51.100.2/32"}, "noKernelTun": true},
@@ -86,7 +86,7 @@ func TestManagedDatagramTransportTraffic(t *testing.T) {
 			testCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
 			in := map[string]any{"listen": "127.0.0.1", "port": spec.port, "protocol": spec.name, "tag": spec.name, "settings": spec.in}
-			out := map[string]any{"protocol": spec.name, "settings": spec.out}
+			out := map[string]any{"protocol": spec.name, "settings": spec.out, "sendThrough": "127.0.0.2"}
 			if spec.name == "wireguard" {
 				spec.out["peers"] = []map[string]any{
 					{"endpoint": net.JoinHostPort("127.0.0.1", strconv.Itoa(spec.port)),
@@ -98,13 +98,14 @@ func TestManagedDatagramTransportTraffic(t *testing.T) {
 			}
 			cfg, err := json.Marshal(map[string]any{
 				"inbounds": []map[string]any{in},
-				"outbounds": []map[string]any{{"protocol": "freedom", "settings": map[string]any{"redirect": redirect,
+				"policy":   json.RawMessage(inboundAndOnlinePolicy),
+				"outbounds": []map[string]any{{"tag": "direct", "protocol": "freedom", "settings": map[string]any{"redirect": redirect,
 					"finalRules": []map[string]any{{"action": "allow", "ip": []string{"127.0.0.1/32"}}}}}},
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = client.Start(testCtx, xraynode.StartRequest{Config: string(cfg), Users: []xraynode.User{
+			info, err := client.Start(testCtx, xraynode.StartRequest{Config: string(cfg), Users: []xraynode.User{
 				{Email: email, Inbounds: []string{spec.name}, Proxies: spec.user},
 			}})
 			if err != nil {
@@ -119,8 +120,11 @@ func TestManagedDatagramTransportTraffic(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			probe := proxyProbe(t, testCtx, core, work, freePort(t), string(encoded), target)
+			socksPort := freePort(t)
+			probe := proxyProbe(t, testCtx, core, work, socksPort, string(encoded), target)
 			eventually(t, testCtx, probe)
+			assertNativeTraffic(t, testCtx, client, info.ExecutionID, email, spec.name, "direct", probe)
+			assertNativeOnline(t, testCtx, client, info.ExecutionID, email, spec.onlineIP, socksPort, target)
 		})
 	}
 }

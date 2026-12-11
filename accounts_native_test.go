@@ -2,6 +2,7 @@ package xraynode_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,7 +22,7 @@ func TestManagedAccountTraffic(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(work) })
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 24*time.Second)
 	defer cancel()
 	socket := filepath.Join(work, "node.sock")
 	startCommand(t, ctx, daemon, "-socket", socket, "-xray", core)
@@ -35,24 +36,40 @@ func TestManagedAccountTraffic(t *testing.T) {
 		return err == nil && !state.Started
 	})
 
+	const email = "client@example.test"
 	const accountID = "48db2773-f77c-4da9-be96-c9cd3a46cc10"
 	const password = "local-fixture"
 	const serverKey = "PT09PT09PT09PT09PT09PQ=="
 	const accountKey = "cRtbb0dIm7n+zwSMDGptiQ=="
 
+	tlsServer, tlsClient := peerTLS(t, work)
+	visionInbound, err := json.Marshal(map[string]any{"security": "tls", "tlsSettings": tlsServer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	visionOutbound, err := json.Marshal(map[string]any{"security": "tls", "tlsSettings": tlsClient})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const xhttp = `{"network":"xhttp","xhttpSettings":{"path":"/measure","mode":"packet-up"}}`
 	cases := []struct {
 		name, protocol, inbound, outbound string
 		proxies                           xraynode.Proxies
+		inStream, outStream               string
 	}{
 		{"vmess", "vmess", `{}`, fmt.Sprintf(`"id":%q,"security":"auto"`, accountID),
-			xraynode.Proxies{VMess: &xraynode.VMess{ID: accountID}}},
+			xraynode.Proxies{VMess: &xraynode.VMess{ID: accountID}}, "null", "null"},
 		{"trojan", "trojan", `{}`, fmt.Sprintf(`"password":%q`, password),
-			xraynode.Proxies{Trojan: &xraynode.Trojan{Password: password}}},
+			xraynode.Proxies{Trojan: &xraynode.Trojan{Password: password}}, "null", "null"},
 		{"ss", "shadowsocks", `{}`, fmt.Sprintf(`"method":"aes-128-gcm","password":%q`, password),
-			xraynode.Proxies{Shadowsocks: &xraynode.Shadowsocks{Method: "aes-128-gcm", Password: password}}},
+			xraynode.Proxies{Shadowsocks: &xraynode.Shadowsocks{Method: "aes-128-gcm", Password: password}}, "null", "null"},
 		{"ss2022", "shadowsocks", fmt.Sprintf(`{"method":"2022-blake3-aes-128-gcm","password":%q}`, serverKey),
 			fmt.Sprintf(`"method":"2022-blake3-aes-128-gcm","password":%q`, serverKey+":"+accountKey),
-			xraynode.Proxies{Shadowsocks: &xraynode.Shadowsocks{Password: password}}},
+			xraynode.Proxies{Shadowsocks: &xraynode.Shadowsocks{Password: password}}, "null", "null"},
+		{"vless-xhttp", "vless", `{"decryption":"none"}`, fmt.Sprintf(`"id":%q,"encryption":"none"`, accountID),
+			xraynode.Proxies{VLESS: &xraynode.VLESS{ID: accountID}}, xhttp, xhttp},
+		{"vless-vision-tls", "vless", `{"decryption":"none"}`, fmt.Sprintf(`"id":%q,"encryption":"none","flow":"xtls-rprx-vision"`, accountID),
+			xraynode.Proxies{VLESS: &xraynode.VLESS{ID: accountID, Flow: "xtls-rprx-vision"}}, string(visionInbound), string(visionOutbound)},
 	}
 	for _, spec := range cases {
 		t.Run(spec.name, func(t *testing.T) {
@@ -62,10 +79,10 @@ func TestManagedAccountTraffic(t *testing.T) {
 			if serverPort == socksPort {
 				socksPort = freePort(t)
 			}
-			cfg := fmt.Sprintf(`{"inbounds":[{"tag":"service","listen":"127.0.0.1","port":%d,"protocol":%q,"settings":%s}],"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow","ip":["127.0.0.1/32"]}]}}]}`,
-				serverPort, spec.protocol, spec.inbound)
+			cfg := fmt.Sprintf(`{"inbounds":[{"tag":"service","listen":"127.0.0.1","port":%d,"protocol":%q,"settings":%s,"streamSettings":%s}],"outbounds":[{"tag":"direct","protocol":"freedom","settings":{"finalRules":[{"action":"allow","ip":["127.0.0.1/32"]}]}}],"policy":`+inboundAndOnlinePolicy+`}`,
+				serverPort, spec.protocol, spec.inbound, spec.inStream)
 			request := xraynode.StartRequest{Config: cfg, Users: []xraynode.User{{
-				Email: "client@example.test", Inbounds: []string{"service"}, Proxies: spec.proxies,
+				Email: email, Inbounds: []string{"service"}, Proxies: spec.proxies,
 			}}}
 			info, err := client.Start(caseCtx, request)
 			if err != nil || !info.Started {
@@ -76,9 +93,12 @@ func TestManagedAccountTraffic(t *testing.T) {
 					t.Error(err)
 				}
 			})
-			out := fmt.Sprintf(`{"protocol":%q,"settings":{"address":"127.0.0.1","port":%d,%s}}`, spec.protocol, serverPort, spec.outbound)
-			check := proxyFixture(t, caseCtx, core, work, socksPort, out)
+			out := fmt.Sprintf(`{"protocol":%q,"sendThrough":"127.0.0.2","settings":{"address":"127.0.0.1","port":%d,%s},"streamSettings":%s}`, spec.protocol, serverPort, spec.outbound, spec.outStream)
+			origin := fixtureOrigin(t)
+			check := proxyProbe(t, caseCtx, core, work, socksPort, out, origin.URL)
 			eventually(t, caseCtx, check)
+			assertNativeTraffic(t, caseCtx, client, info.ExecutionID, email, "service", "direct", check)
+			assertNativeOnline(t, caseCtx, client, info.ExecutionID, email, "127.0.0.2", socksPort, origin.URL)
 		})
 	}
 }

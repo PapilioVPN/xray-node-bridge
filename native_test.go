@@ -227,10 +227,19 @@ func proxyFixture(t *testing.T, ctx context.Context, core, work string, socksPor
 
 func fixtureOrigin(t *testing.T) *httptest.Server {
 	t.Helper()
-	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/hold" {
+			_, _ = io.WriteString(w, "ready")
+			_ = http.NewResponseController(w).Flush()
+			<-r.Context().Done()
+			return
+		}
 		_, _ = io.WriteString(w, "through Xray")
 	}))
-	t.Cleanup(origin.Close)
+	t.Cleanup(func() {
+		origin.CloseClientConnections()
+		origin.Close()
+	})
 	return origin
 }
 
