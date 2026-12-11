@@ -1,4 +1,4 @@
-package xraynode_test
+package integration_test
 
 import (
 	"context"
@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	xraynode "github.com/PapilioVPN/xray-node-bridge"
+	bridge "github.com/PapilioVPN/xray-node-bridge/bridge"
 )
 
 func TestNativeOutboundLatency(t *testing.T) {
@@ -28,21 +28,21 @@ func TestNativeOutboundLatency(t *testing.T) {
 	defer cancel()
 	socket := filepath.Join(work, "node.sock")
 	startCommand(t, ctx, daemon, "-socket", socket, "-xray", core)
-	client, err := xraynode.New(socket)
+	client, err := newClient(t, socket)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer client.CloseIdleConnections()
 	eventually(t, ctx, func() bool {
-		_, err := client.BaseInfo(ctx)
+		_, err := client.Info(ctx)
 		return err == nil
 	})
 
-	if _, err := client.Start(ctx, xraynode.StartRequest{Config: "{}"}); err != nil {
+	if _, err := client.Start(ctx, bridge.StartRequest{Config: "{}"}); err != nil {
 		t.Fatal(err)
 	}
-	var apiErr *xraynode.APIError
-	if _, err := client.OutboundLatency(ctx, ""); !errors.As(err, &apiErr) || apiErr.Code != "latency_unavailable" {
+	var apiErr *bridge.APIError
+	if _, err := client.Latency(ctx, ""); !errors.As(err, &apiErr) || apiErr.Code != "latency_unavailable" {
 		t.Fatalf("no observatory: %v", err)
 	}
 
@@ -62,20 +62,20 @@ func TestNativeOutboundLatency(t *testing.T) {
 			defer cancel()
 			cfg := `{` + probeConfig.config + `,"outbounds":[{"protocol":"freedom","tag":"watch-z"},{"protocol":"freedom","tag":"watch-a"},{"protocol":"blackhole","tag":"deny"}]}`
 
-			started, err := client.Start(caseCtx, xraynode.StartRequest{Config: cfg})
+			started, err := client.Start(caseCtx, bridge.StartRequest{Config: cfg})
 			if err != nil {
 				t.Fatal(err)
 			}
-			var sample xraynode.OutboundLatency
+			var sample bridge.OutboundLatency
 			eventually(t, ctx, func() bool {
 				var err error
-				sample, err = client.OutboundLatency(caseCtx, "")
+				sample, err = client.Latency(caseCtx, "")
 				return err == nil && len(sample.Latencies) == 2 && sample.Latencies[0].Alive && sample.Latencies[1].Alive
 			})
 			if sample.ExecutionID != started.ExecutionID || sample.Latencies[0].Name != "watch-a" || sample.Latencies[1].Name != "watch-z" {
 				t.Fatalf("all eligible results: %+v", sample)
 			}
-			named, err := client.OutboundLatency(caseCtx, "watch-z")
+			named, err := client.Latency(caseCtx, "watch-z")
 			if err != nil || len(named.Latencies) != 1 {
 				t.Fatalf("named result: %+v, %v", named, err)
 			}
@@ -93,7 +93,7 @@ func TestNativeOutboundLatency(t *testing.T) {
 			}
 
 			for _, tag := range []string{"unknown", "deny"} {
-				sample, err := client.OutboundLatency(caseCtx, tag)
+				sample, err := client.Latency(caseCtx, tag)
 				if err != nil || len(sample.Latencies) != 0 || sample.Latencies == nil {
 					t.Fatalf("no matching observation for %q: %+v, %v", tag, sample, err)
 				}

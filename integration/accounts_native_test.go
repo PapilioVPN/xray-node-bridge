@@ -1,4 +1,4 @@
-package xraynode_test
+package integration_test
 
 import (
 	"context"
@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	xraynode "github.com/PapilioVPN/xray-node-bridge"
+	bridge "github.com/PapilioVPN/xray-node-bridge/bridge"
 )
 
 func TestManagedAccountTraffic(t *testing.T) {
@@ -26,13 +26,13 @@ func TestManagedAccountTraffic(t *testing.T) {
 	defer cancel()
 	socket := filepath.Join(work, "node.sock")
 	startCommand(t, ctx, daemon, "-socket", socket, "-xray", core)
-	client, err := xraynode.New(socket)
+	client, err := newClient(t, socket)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer client.CloseIdleConnections()
 	eventually(t, ctx, func() bool {
-		state, err := client.BaseInfo(ctx)
+		state, err := client.Info(ctx)
 		return err == nil && !state.Started
 	})
 
@@ -54,22 +54,22 @@ func TestManagedAccountTraffic(t *testing.T) {
 	const xhttp = `{"network":"xhttp","xhttpSettings":{"path":"/measure","mode":"packet-up"}}`
 	cases := []struct {
 		name, protocol, inbound, outbound string
-		proxies                           xraynode.Proxies
+		proxies                           bridge.Proxies
 		inStream, outStream               string
 	}{
 		{"vmess", "vmess", `{}`, fmt.Sprintf(`"id":%q,"security":"auto"`, accountID),
-			xraynode.Proxies{VMess: &xraynode.VMess{ID: accountID}}, "null", "null"},
+			bridge.Proxies{VMess: &bridge.VMess{ID: accountID}}, "null", "null"},
 		{"trojan", "trojan", `{}`, fmt.Sprintf(`"password":%q`, password),
-			xraynode.Proxies{Trojan: &xraynode.Trojan{Password: password}}, "null", "null"},
+			bridge.Proxies{Trojan: &bridge.Trojan{Password: password}}, "null", "null"},
 		{"ss", "shadowsocks", `{}`, fmt.Sprintf(`"method":"aes-128-gcm","password":%q`, password),
-			xraynode.Proxies{Shadowsocks: &xraynode.Shadowsocks{Method: "aes-128-gcm", Password: password}}, "null", "null"},
+			bridge.Proxies{Shadowsocks: &bridge.Shadowsocks{Method: "aes-128-gcm", Password: password}}, "null", "null"},
 		{"ss2022", "shadowsocks", fmt.Sprintf(`{"method":"2022-blake3-aes-128-gcm","password":%q}`, serverKey),
 			fmt.Sprintf(`"method":"2022-blake3-aes-128-gcm","password":%q`, serverKey+":"+accountKey),
-			xraynode.Proxies{Shadowsocks: &xraynode.Shadowsocks{Password: password}}, "null", "null"},
+			bridge.Proxies{Shadowsocks: &bridge.Shadowsocks{Password: password}}, "null", "null"},
 		{"vless-xhttp", "vless", `{"decryption":"none"}`, fmt.Sprintf(`"id":%q,"encryption":"none"`, accountID),
-			xraynode.Proxies{VLESS: &xraynode.VLESS{ID: accountID}}, xhttp, xhttp},
+			bridge.Proxies{VLESS: &bridge.VLESS{ID: accountID}}, xhttp, xhttp},
 		{"vless-vision-tls", "vless", `{"decryption":"none"}`, fmt.Sprintf(`"id":%q,"encryption":"none","flow":"xtls-rprx-vision"`, accountID),
-			xraynode.Proxies{VLESS: &xraynode.VLESS{ID: accountID, Flow: "xtls-rprx-vision"}}, string(visionInbound), string(visionOutbound)},
+			bridge.Proxies{VLESS: &bridge.VLESS{ID: accountID, Flow: "xtls-rprx-vision"}}, string(visionInbound), string(visionOutbound)},
 	}
 	for _, spec := range cases {
 		t.Run(spec.name, func(t *testing.T) {
@@ -81,7 +81,7 @@ func TestManagedAccountTraffic(t *testing.T) {
 			}
 			cfg := fmt.Sprintf(`{"inbounds":[{"tag":"service","listen":"127.0.0.1","port":%d,"protocol":%q,"settings":%s,"streamSettings":%s}],"outbounds":[{"tag":"direct","protocol":"freedom","settings":{"finalRules":[{"action":"allow","ip":["127.0.0.1/32"]}]}}],"policy":`+inboundAndOnlinePolicy+`}`,
 				serverPort, spec.protocol, spec.inbound, spec.inStream)
-			request := xraynode.StartRequest{Config: cfg, Users: []xraynode.User{{
+			request := bridge.StartRequest{Config: cfg, Users: []bridge.User{{
 				Email: email, Inbounds: []string{"service"}, Proxies: spec.proxies,
 			}}}
 			info, err := client.Start(caseCtx, request)

@@ -1,4 +1,4 @@
-package xraynode_test
+package integration_test
 
 import (
 	"context"
@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	xraynode "github.com/PapilioVPN/xray-node-bridge"
+	bridge "github.com/PapilioVPN/xray-node-bridge/bridge"
 )
 
 func TestNativeStatistics(t *testing.T) {
@@ -29,17 +29,17 @@ func TestNativeStatistics(t *testing.T) {
 	defer cancel()
 	socket := filepath.Join(work, "node.sock")
 	startCommand(t, ctx, daemon, "-socket", socket, "-xray", core)
-	client, err := xraynode.New(socket)
+	client, err := newClient(t, socket)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer client.CloseIdleConnections()
 	eventually(t, ctx, func() bool {
-		_, err := client.BaseInfo(ctx)
+		_, err := client.Info(ctx)
 		return err == nil
 	})
-	var apiErr *xraynode.APIError
-	if _, err := client.BackendStats(ctx); !errors.As(err, &apiErr) || apiErr.Code != "not_running" {
+	var apiErr *bridge.APIError
+	if _, err := client.Runtime(ctx); !errors.As(err, &apiErr) || apiErr.Code != "not_running" {
 		t.Fatalf("stats before Start: %v", err)
 	}
 
@@ -50,18 +50,18 @@ func TestNativeStatistics(t *testing.T) {
 	}
 	cfg := strings.TrimSuffix(serverConfig(serverPort, "service"), "}") +
 		`,"policy":` + inboundAndOnlinePolicy + `}`
-	info, err := client.Start(ctx, xraynode.StartRequest{Config: cfg, Users: []xraynode.User{{
-		Email: email, Inbounds: []string{"service"}, Proxies: xraynode.Proxies{VLESS: &xraynode.VLESS{ID: id}},
+	info, err := client.Start(ctx, bridge.StartRequest{Config: cfg, Users: []bridge.User{{
+		Email: email, Inbounds: []string{"service"}, Proxies: bridge.Proxies{VLESS: &bridge.VLESS{ID: id}},
 	}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	runtime, err := client.BackendStats(ctx)
+	runtime, err := client.Runtime(ctx)
 	if err != nil || runtime.ExecutionID != info.ExecutionID || runtime.Goroutines == 0 ||
 		runtime.Sys == 0 || runtime.LiveObjects != runtime.Mallocs-runtime.Frees {
 		t.Fatalf("native runtime: %+v, %v", runtime, err)
 	}
-	if _, err := client.UserOnlineCount(ctx, "missing@example.test"); !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
+	if _, err := client.OnlineCount(ctx, "missing@example.test"); !errors.As(err, &apiErr) || apiErr.Status != http.StatusNotFound {
 		t.Fatalf("missing online map: %v", err)
 	}
 
@@ -73,7 +73,7 @@ func TestNativeStatistics(t *testing.T) {
 	eventually(t, ctx, exchange)
 	assertNativeTraffic(t, ctx, client, info.ExecutionID, email, "service", "direct", exchange)
 	missing := "missing@example.test"
-	empty, err := client.ReadTraffic(ctx, xraynode.TrafficSelection{Scope: xraynode.UserTraffic, Name: &missing})
+	empty, err := client.ReadTraffic(ctx, bridge.TrafficSelection{Scope: bridge.UserTraffic, Name: &missing})
 	if err != nil || empty.Stats == nil || len(empty.Stats) != 0 {
 		t.Fatalf("absent traffic selection: %+v, %v", empty, err)
 	}
@@ -84,14 +84,14 @@ func TestNativeStatistics(t *testing.T) {
 
 const inboundAndOnlinePolicy = `{"levels":{"0":{"statsUserOnline":true}},"system":{"statsInboundUplink":true,"statsInboundDownlink":true}}`
 
-func assertNativeTraffic(t *testing.T, ctx context.Context, client *xraynode.Client, executionID, email, inbound, outbound string, exchange func() bool) {
+func assertNativeTraffic(t *testing.T, ctx context.Context, client *bridge.Client, executionID, email, inbound, outbound string, exchange func() bool) {
 	t.Helper()
 	for _, scope := range []struct {
-		kind xraynode.TrafficScope
+		kind bridge.TrafficScope
 		name string
-	}{{xraynode.UserTraffic, email}, {xraynode.InboundTraffic, inbound}, {xraynode.OutboundTraffic, outbound}} {
+	}{{bridge.UserTraffic, email}, {bridge.InboundTraffic, inbound}, {bridge.OutboundTraffic, outbound}} {
 		for _, name := range []*string{nil, &scope.name} {
-			sel := xraynode.TrafficSelection{Scope: scope.kind, Name: name}
+			sel := bridge.TrafficSelection{Scope: scope.kind, Name: name}
 			if !exchange() {
 				t.Fatal("proxy exchange failed")
 			}
@@ -116,7 +116,7 @@ func assertNativeTraffic(t *testing.T, ctx context.Context, client *xraynode.Cli
 	}
 }
 
-func assertNativeOnline(t *testing.T, ctx context.Context, client *xraynode.Client, executionID, email, wantIP string, socksPort int, origin string) {
+func assertNativeOnline(t *testing.T, ctx context.Context, client *bridge.Client, executionID, email, wantIP string, socksPort int, origin string) {
 	t.Helper()
 	proxy := &url.URL{Scheme: "socks5", Host: fmt.Sprintf("127.0.0.1:%d", socksPort)}
 	transport := &http.Transport{Proxy: http.ProxyURL(proxy), DisableKeepAlives: true}
@@ -135,11 +135,11 @@ func assertNativeOnline(t *testing.T, ctx context.Context, client *xraynode.Clie
 		defer resp.Body.Close()
 		responses = append(responses, resp)
 	}
-	count, err := client.UserOnlineCount(ctx, email)
+	count, err := client.OnlineCount(ctx, email)
 	if err != nil || count.Value != 1 || count.Name != email || count.ExecutionID != executionID {
 		t.Fatalf("distinct client IP: %+v, %v", count, err)
 	}
-	ips, err := client.UserOnlineIPs(ctx, email)
+	ips, err := client.OnlineIPs(ctx, email)
 	if err != nil || ips.Name != email || ips.ExecutionID != executionID ||
 		len(ips.IPs) != 1 || ips.IPs[wantIP] <= 0 {
 		t.Fatalf("native online addresses: %+v, %v", ips, err)
@@ -148,16 +148,16 @@ func assertNativeOnline(t *testing.T, ctx context.Context, client *xraynode.Clie
 		_ = resp.Body.Close()
 	}
 	eventually(t, ctx, func() bool {
-		count, err := client.UserOnlineCount(ctx, email)
+		count, err := client.OnlineCount(ctx, email)
 		return err == nil && count.Value == 0
 	})
-	ips, err = client.UserOnlineIPs(ctx, email)
+	ips, err = client.OnlineIPs(ctx, email)
 	if err != nil || ips.IPs == nil || len(ips.IPs) != 0 {
 		t.Fatalf("known user after disconnect: %+v, %v", ips, err)
 	}
 }
 
-func hasTrafficPair(counters []xraynode.Counter, name string) bool {
+func hasTrafficPair(counters []bridge.Counter, name string) bool {
 	var up, down, nonzero bool
 	for _, c := range counters {
 		if c.Name == name && c.Link == "traffic" {

@@ -1,6 +1,5 @@
-package xraynode
+package contract
 
-// User assigns settings for one account to named Xray inbounds.
 type User struct {
 	Email    string   `json:"email"`
 	Inbounds []string `json:"inbounds"`

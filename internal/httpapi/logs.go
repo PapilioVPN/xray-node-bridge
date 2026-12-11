@@ -1,4 +1,4 @@
-package xraynode
+package httpapi
 
 import (
 	"bufio"
@@ -9,20 +9,15 @@ import (
 	"net/http"
 )
 
-type Log struct {
-	Sequence uint64 `json:"sequence"`
-	Detail   string `json:"detail"`
-}
-
-type Logs struct {
+type Stream struct {
 	body    io.ReadCloser
 	scanner *bufio.Scanner
 }
 
-// Logs opens the current managed core's stream. It follows automatic repair.
+// Open opens the current managed core's stream. It follows automatic repair.
 // The caller closes it when finished.
-func (c *Client) Logs(ctx context.Context) (*Logs, error) {
-	r, err := c.call(ctx, http.MethodGet, "/logs", nil, http.StatusOK)
+func (c *Client) OpenLogs(ctx context.Context) (LogStream, error) {
+	r, err := Request(ctx, c.http, http.MethodGet, "/logs", nil, http.StatusOK)
 	if err != nil {
 		return nil, err
 	}
@@ -32,36 +27,36 @@ func (c *Client) Logs(ctx context.Context) (*Logs, error) {
 	}
 	scanner := bufio.NewScanner(r.Body)
 	scanner.Buffer(nil, 128<<10)
-	return &Logs{body: r.Body, scanner: scanner}, nil
+	return &Stream{body: r.Body, scanner: scanner}, nil
 }
 
 // Next returns the next record, io.EOF at the end of the stream, or an error
 // on a truncated stream. It must not be used by concurrent readers.
-func (l *Logs) Next() (Log, error) {
+func (l *Stream) Next() (Record, error) {
 	if !l.scanner.Scan() {
 		if err := l.scanner.Err(); err != nil {
-			return Log{}, err
+			return Record{}, err
 		}
-		return Log{}, io.ErrUnexpectedEOF
+		return Record{}, io.ErrUnexpectedEOF
 	}
 	var frame struct {
-		Log
+		Record
 		Code string `json:"code"`
 		End  bool   `json:"end"`
 	}
 	if err := json.Unmarshal(l.scanner.Bytes(), &frame); err != nil {
-		return Log{}, err
+		return Record{}, err
 	}
 	if frame.End {
-		return Log{}, io.EOF
+		return Record{}, io.EOF
 	}
 	if frame.Code != "" {
-		return Log{}, &APIError{Status: http.StatusOK, Code: frame.Code}
+		return Record{}, &Error{Status: http.StatusOK, Code: frame.Code}
 	}
 	if frame.Sequence == 0 {
-		return Log{}, errors.New("invalid Xray Node log record")
+		return Record{}, errors.New("invalid Xray Node log record")
 	}
-	return frame.Log, nil
+	return frame.Record, nil
 }
 
-func (l *Logs) Close() error { return l.body.Close() }
+func (l *Stream) Close() error { return l.body.Close() }

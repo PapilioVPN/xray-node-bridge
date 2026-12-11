@@ -1,4 +1,4 @@
-package xraynode_test
+package integration_test
 
 import (
 	"context"
@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	xraynode "github.com/PapilioVPN/xray-node-bridge"
+	bridge "github.com/PapilioVPN/xray-node-bridge/bridge"
 )
 
 func TestManagedDatagramTransportTraffic(t *testing.T) {
@@ -36,12 +36,12 @@ func TestManagedDatagramTransportTraffic(t *testing.T) {
 
 	socket := filepath.Join(work, "node.sock")
 	startCommand(t, ctx, daemon, "-socket", socket, "-xray", core)
-	client, err := xraynode.New(socket)
+	client, err := newClient(t, socket)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer client.CloseIdleConnections()
-	eventually(t, ctx, func() bool { _, err := client.BaseInfo(ctx); return err == nil })
+	eventually(t, ctx, func() bool { _, err := client.Info(ctx); return err == nil })
 
 	tlsServer, tlsClient := peerTLS(t, work)
 	const email, password = "client@example.test", "local-fixture"
@@ -58,25 +58,25 @@ func TestManagedDatagramTransportTraffic(t *testing.T) {
 	scenarios := []struct {
 		name, onlineIP      string
 		port                int
-		user                xraynode.Proxies
+		user                bridge.Proxies
 		in, out             map[string]any
 		inStream, outStream map[string]any
 	}{
 		{
 			name: "hysteria", onlineIP: "127.0.0.2", port: fixtureUDPPort(t),
-			user: xraynode.Proxies{Hysteria: &xraynode.Hysteria{Auth: password}},
+			user: bridge.Proxies{Hysteria: &bridge.Hysteria{Auth: password}},
 			in:   map[string]any{"version": 2}, out: map[string]any{"version": 2},
 			inStream: inboundStream("hysteria"), outStream: outboundStream("hysteria", map[string]any{"version": 2, "auth": password}),
 		},
 		{
 			name: "masque", onlineIP: "198.51.100.2", port: fixtureUDPPort(t),
-			user: xraynode.Proxies{MASQUE: &xraynode.MASQUE{Pass: password}},
+			user: bridge.Proxies{MASQUE: &bridge.MASQUE{Pass: password}},
 			in:   map[string]any{"address": []string{"198.51.100.1/24"}}, out: map[string]any{},
 			inStream: inboundStream("masque"), outStream: outboundStream("masque", map[string]any{"user": email, "pass": password}),
 		},
 		{
 			name: "wireguard", onlineIP: "198.51.100.2", port: fixtureUDPPort(t),
-			user: xraynode.Proxies{WireGuard: &xraynode.WireGuard{PublicKey: hex.EncodeToString(peerKey.PublicKey().Bytes()), PeerIPs: []string{"198.51.100.2/32"}}},
+			user: bridge.Proxies{WireGuard: &bridge.WireGuard{PublicKey: hex.EncodeToString(peerKey.PublicKey().Bytes()), PeerIPs: []string{"198.51.100.2/32"}}},
 			in:   map[string]any{"secretKey": hex.EncodeToString(serverKey.Bytes()), "address": []string{"198.51.100.1/24"}},
 			out:  map[string]any{"secretKey": hex.EncodeToString(peerKey.Bytes()), "address": []string{"198.51.100.2/32"}, "noKernelTun": true},
 		},
@@ -105,7 +105,7 @@ func TestManagedDatagramTransportTraffic(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			info, err := client.Start(testCtx, xraynode.StartRequest{Config: string(cfg), Users: []xraynode.User{
+			info, err := client.Start(testCtx, bridge.StartRequest{Config: string(cfg), Users: []bridge.User{
 				{Email: email, Inbounds: []string{spec.name}, Proxies: spec.user},
 			}})
 			if err != nil {

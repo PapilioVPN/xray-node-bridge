@@ -1,4 +1,4 @@
-package xraynode_test
+package integration_test
 
 import (
 	"context"
@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	xraynode "github.com/PapilioVPN/xray-node-bridge"
+	bridge "github.com/PapilioVPN/xray-node-bridge/bridge"
 )
 
 func TestNativeStartSurvivesDisconnectAndLeaseExpires(t *testing.T) {
@@ -40,13 +40,13 @@ exec "$PAPILIO_TEST_CORE" "$@"
 
 	socket := filepath.Join(work, "node.sock")
 	startCommand(t, ctx, daemon, "-socket", socket, "-xray", fixture)
-	client, err := xraynode.New(socket)
+	client, err := newClient(t, socket)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer client.CloseIdleConnections()
 	eventually(t, ctx, func() bool {
-		state, err := client.BaseInfo(ctx)
+		state, err := client.Info(ctx)
 		return err == nil && !state.Started
 	})
 
@@ -54,7 +54,7 @@ exec "$PAPILIO_TEST_CORE" "$@"
 	defer disconnect()
 	done := make(chan error, 1)
 	go func() {
-		_, err := client.Start(request, xraynode.StartRequest{Config: `{}`, KeepAlive: 1})
+		_, err := client.Start(request, bridge.StartRequest{Config: `{}`, KeepAlive: 1})
 		done <- err
 	}()
 	eventually(t, ctx, func() bool {
@@ -66,7 +66,7 @@ exec "$PAPILIO_TEST_CORE" "$@"
 		t.Fatalf("abandoned Start: %v", err)
 	}
 	eventually(t, ctx, func() bool {
-		info, err := client.BaseInfo(ctx)
+		info, err := client.Info(ctx)
 		return err == nil && info.Started
 	})
 	// Observing on disk avoids refreshing the API contact lease.
@@ -74,7 +74,7 @@ exec "$PAPILIO_TEST_CORE" "$@"
 		matches, err := filepath.Glob(filepath.Join(work, "run-*"))
 		return err == nil && len(matches) == 0
 	})
-	if state, err := client.BaseInfo(ctx); err != nil || state.Started {
+	if state, err := client.Info(ctx); err != nil || state.Started {
 		t.Fatalf("state after lease expiry: %+v, %v", state, err)
 	}
 
@@ -82,7 +82,7 @@ exec "$PAPILIO_TEST_CORE" "$@"
 		t.Fatal(err)
 	}
 	go func() {
-		_, err := client.Start(ctx, xraynode.StartRequest{Config: `{}`})
+		_, err := client.Start(ctx, bridge.StartRequest{Config: `{}`})
 		done <- err
 	}()
 	eventually(t, ctx, func() bool {
@@ -95,7 +95,7 @@ exec "$PAPILIO_TEST_CORE" "$@"
 	if err := <-done; err != nil {
 		t.Fatal("admitted Start did not finish before Stop:", err)
 	}
-	if state, err := client.BaseInfo(ctx); err != nil || state.Started {
+	if state, err := client.Info(ctx); err != nil || state.Started {
 		t.Fatalf("Stop missed the admitted Start: %+v, %v", state, err)
 	}
 }

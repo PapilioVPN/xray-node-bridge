@@ -1,4 +1,4 @@
-package xraynode_test
+package integration_test
 
 import (
 	"context"
@@ -16,7 +16,9 @@ import (
 	"testing"
 	"time"
 
-	xraynode "github.com/PapilioVPN/xray-node-bridge"
+	bridge "github.com/PapilioVPN/xray-node-bridge/bridge"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 func TestNativeLifecycle(t *testing.T) {
@@ -34,39 +36,39 @@ func TestNativeLifecycle(t *testing.T) {
 
 	socket := filepath.Join(work, "node.sock")
 	startCommand(t, ctx, daemon, "-socket", socket, "-xray", core)
-	client, err := xraynode.New(socket)
+	client, err := newClient(t, socket)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer client.CloseIdleConnections()
 	eventually(t, ctx, func() bool {
-		state, err := client.BaseInfo(ctx)
+		state, err := client.Info(ctx)
 		return err == nil && !state.Started
 	})
-	var apiErr *xraynode.APIError
-	if _, err := client.Logs(ctx); !errors.As(err, &apiErr) || apiErr.Code != "not_running" {
+	var apiErr *bridge.APIError
+	if _, err := client.OpenLogs(ctx); !errors.As(err, &apiErr) || apiErr.Code != "not_running" {
 		t.Fatalf("logs before start: %v", err)
 	}
 
 	const accountID = "48db2773-f77c-4da9-be96-c9cd3a46cc10"
 	serverPort, socksPort := freePort(t), freePort(t)
-	request := xraynode.StartRequest{
+	request := bridge.StartRequest{
 		Config: strings.Replace(serverConfig(serverPort, "service"), `"loglevel":"info"`,
 			`"loglevel":"info","access":"logs/access.log","error":"logs/core.log"`, 1),
-		Users: []xraynode.User{{
+		Users: []bridge.User{{
 			Email: "client@example.test", Inbounds: []string{"service"},
-			Proxies: xraynode.Proxies{VLESS: &xraynode.VLESS{ID: accountID}},
+			Proxies: bridge.Proxies{VLESS: &bridge.VLESS{ID: accountID}},
 		}},
 	}
 	first, err := client.Start(ctx, request)
 	if err != nil || !first.Started || first.ExecutionID == "" || first.CoreVersion == "" {
 		t.Fatalf("start: %+v, %v", first, err)
 	}
-	if info, err := client.BaseInfo(ctx); info != first || err != nil {
+	if info, err := client.Info(ctx); info != first || err != nil {
 		t.Fatalf("base info: %+v, %v", info, err)
 	}
 
-	logs, err := client.Logs(ctx)
+	logs, err := client.OpenLogs(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +99,7 @@ func TestNativeLifecycle(t *testing.T) {
 	}
 
 	initialUsers := request.Users
-	request.Users = []xraynode.User{}
+	request.Users = []bridge.User{}
 	second, err := client.Start(ctx, request)
 	if err != nil || second != first || !reachesOrigin() {
 		t.Fatalf("heartbeat replaced the execution or accounts: %+v, %v", second, err)
@@ -116,11 +118,11 @@ func TestNativeLifecycle(t *testing.T) {
 		t.Fatalf("live routing removal reset the execution or accounts: %+v, %v", restored, err)
 	}
 
-	bad := xraynode.StartRequest{Config: "{"}
+	bad := bridge.StartRequest{Config: "{"}
 	if _, err := client.Start(ctx, bad); !errors.As(err, &apiErr) || apiErr.Code != "invalid_config" {
 		t.Fatalf("malformed config: %v", err)
 	}
-	if info, err := client.BaseInfo(ctx); err != nil || info != first {
+	if info, err := client.Info(ctx); err != nil || info != first {
 		t.Fatalf("malformed config disturbed the old execution: %+v, %v", info, err)
 	}
 
@@ -131,7 +133,7 @@ func TestNativeLifecycle(t *testing.T) {
 		t.Fatalf("static change did not replace the execution and restore traffic: %+v %v", replaced, err)
 	}
 	assertLogEnd(t, logs)
-	replacementLogs, err := client.Logs(ctx)
+	replacementLogs, err := client.OpenLogs(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +142,7 @@ func TestNativeLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertLogEnd(t, replacementLogs)
-	stopped, err := client.BaseInfo(ctx)
+	stopped, err := client.Info(ctx)
 	if err != nil || stopped.Started || stopped.CoreVersion != "" {
 		t.Fatalf("stopped state: %+v, %v", stopped, err)
 	}
@@ -150,11 +152,11 @@ func TestNativeLifecycle(t *testing.T) {
 		t.Fatal("inbound still accepts connections after Stop")
 	}
 
-	failedNative := xraynode.StartRequest{Config: `{"outbounds":[{"protocol":"not-a-protocol"}]}`}
+	failedNative := bridge.StartRequest{Config: `{"outbounds":[{"protocol":"not-a-protocol"}]}`}
 	if _, err := client.Start(ctx, failedNative); !errors.As(err, &apiErr) || apiErr.Code != "start_failed" {
 		t.Fatalf("invalid native config: %v", err)
 	}
-	if info, err := client.BaseInfo(ctx); err != nil || info.Started {
+	if info, err := client.Info(ctx); err != nil || info.Started {
 		t.Fatalf("failed Start was reported as started: %+v, %v", info, err)
 	}
 	if info, err := client.Start(ctx, request); err != nil || !info.Started {
@@ -165,7 +167,7 @@ func TestNativeLifecycle(t *testing.T) {
 	}
 }
 
-func assertLogEnd(t *testing.T, logs *xraynode.Logs) {
+func assertLogEnd(t *testing.T, logs bridge.LogStream) {
 	t.Helper()
 	for {
 		_, err := logs.Next()
@@ -194,6 +196,14 @@ func freePort(t *testing.T) int {
 
 func startCommand(t *testing.T, ctx context.Context, binary string, args ...string) {
 	t.Helper()
+	if binary == os.Getenv("XRAY_NODE_TEST_BINARY") && os.Getenv("XRAY_NODE_TEST_TRANSPORT") == "grpc" {
+		for i, arg := range args {
+			if arg == "-socket" && i+1 < len(args) {
+				args = append(args, "-grpc-socket", args[i+1]+".grpc")
+				break
+			}
+		}
+	}
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = 4 * time.Second
@@ -265,4 +275,18 @@ func proxyProbe(t *testing.T, ctx context.Context, core, work string, socksPort 
 		body, err := io.ReadAll(io.LimitReader(reply.Body, 64))
 		return err == nil && reply.StatusCode == 200 && string(body) == "through Xray"
 	}
+}
+
+func newClient(t *testing.T, socket string) (*bridge.Client, error) {
+	t.Helper()
+	if os.Getenv("XRAY_NODE_TEST_TRANSPORT") != "grpc" {
+		return bridge.New(socket)
+	}
+	conn, err := grpc.NewClient("unix://"+socket+".grpc",
+		grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithDisableRetry())
+	if err != nil {
+		return nil, err
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return bridge.NewGRPC(conn)
 }

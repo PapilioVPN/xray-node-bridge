@@ -1,4 +1,4 @@
-package xraynode_test
+package integration_test
 
 import (
 	"context"
@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	xraynode "github.com/PapilioVPN/xray-node-bridge"
+	bridge "github.com/PapilioVPN/xray-node-bridge/bridge"
 )
 
 func TestSystemStatsFromIndependentOwners(t *testing.T) {
@@ -25,35 +25,35 @@ func TestSystemStatsFromIndependentOwners(t *testing.T) {
 	hostSocket, coreSocket := filepath.Join(work, "host.sock"), filepath.Join(work, "node.sock")
 	startCommand(t, ctx, hostBinary, "-socket", hostSocket)
 	startCommand(t, ctx, daemon, "-socket", coreSocket, "-xray", core)
-	host, err := xraynode.NewHost(hostSocket)
+	hostClient, err := bridge.NewHost(hostSocket)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer host.CloseIdleConnections()
-	client, err := xraynode.New(coreSocket)
+	defer hostClient.CloseIdleConnections()
+	client, err := newClient(t, coreSocket)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer client.CloseIdleConnections()
 	eventually(t, ctx, func() bool {
-		_, err := client.BaseInfo(ctx)
+		_, err := client.Info(ctx)
 		return err == nil
 	})
-	var out xraynode.SystemStats
+	var out bridge.SystemStats
 	eventually(t, ctx, func() bool {
 		var err error
-		out, err = client.SystemStats(ctx, host)
+		out, err = hostClient.SystemStats(ctx, client)
 		return err == nil && out.Ready
 	})
 	if out.EngineAvailable || out.Uptime != 0 || out.CPUCores == 0 || out.MemTotal == 0 {
 		t.Fatalf("host with no core: %+v", out)
 	}
-	if _, err := client.Start(ctx, xraynode.StartRequest{Config: "{}"}); err != nil {
+	if _, err := client.Start(ctx, bridge.StartRequest{Config: "{}"}); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, ctx, func() bool {
 		var err error
-		out, err = client.SystemStats(ctx, host)
+		out, err = hostClient.SystemStats(ctx, client)
 		return err == nil && out.EngineAvailable && out.Uptime >= 1
 	})
 	if !out.Ready || out.MemTotal == 0 {
@@ -62,17 +62,17 @@ func TestSystemStatsFromIndependentOwners(t *testing.T) {
 	if err := client.Stop(ctx); err != nil {
 		t.Fatal(err)
 	}
-	out, err = client.SystemStats(ctx, host)
+	out, err = hostClient.SystemStats(ctx, client)
 	if err != nil || !out.Ready || out.EngineAvailable || out.Uptime != 0 {
 		t.Fatalf("host after Stop: %+v, %v", out, err)
 	}
 
-	unreachable, err := xraynode.NewHost(filepath.Join(work, "missing.sock"))
+	unreachable, err := bridge.NewHost(filepath.Join(work, "missing.sock"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer unreachable.CloseIdleConnections()
-	if _, err := client.SystemStats(ctx, unreachable); err == nil {
+	if _, err := unreachable.SystemStats(ctx, client); err == nil {
 		t.Fatal("unreachable host was mistaken for a zero sample")
 	}
 }

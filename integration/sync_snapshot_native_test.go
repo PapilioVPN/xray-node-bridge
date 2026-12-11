@@ -1,4 +1,4 @@
-package xraynode_test
+package integration_test
 
 import (
 	"context"
@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	xraynode "github.com/PapilioVPN/xray-node-bridge"
+	bridge "github.com/PapilioVPN/xray-node-bridge/bridge"
 )
 
 func TestNativeAuthoritativeAccountSnapshot(t *testing.T) {
@@ -47,17 +47,17 @@ exec "$PAPILIO_TEST_CORE" "$@"
 	}
 	socket := filepath.Join(work, "node.sock")
 	startCommand(t, ctx, daemon, "-socket", socket, "-xray", fixture)
-	client, err := xraynode.New(socket)
+	client, err := newClient(t, socket)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer client.CloseIdleConnections()
 	eventually(t, ctx, func() bool {
-		_, err := client.BaseInfo(ctx)
+		_, err := client.Info(ctx)
 		return err == nil
 	})
-	empty := []xraynode.User{}
-	if _, err := client.SyncUsers(ctx, empty); !isNodeError(err, http.StatusConflict, "not_running") {
+	empty := []bridge.User{}
+	if _, err := client.Replace(ctx, empty); !isNodeError(err, http.StatusConflict, "not_running") {
 		t.Fatalf("snapshot with no running core: %v", err)
 	}
 
@@ -68,11 +68,11 @@ exec "$PAPILIO_TEST_CORE" "$@"
 	template := serverConfig(managedPort, "service")
 	manual := fmt.Sprintf(`,{"tag":"manual","listen":"127.0.0.1","port":%d,"protocol":"vless","settings":{"decryption":"none","clients":[{"email":"operator@example.test","id":%q}]}}`, excludedPort, manualID)
 	cfg := strings.Replace(template, `],"outbounds"`, manual+`],"outbounds"`, 1)
-	user := func(id, flow string) xraynode.User {
-		return xraynode.User{Email: "client@example.test", Inbounds: []string{"service", "manual"},
-			Proxies: xraynode.Proxies{VLESS: &xraynode.VLESS{ID: id, Flow: flow}}}
+	user := func(id, flow string) bridge.User {
+		return bridge.User{Email: "client@example.test", Inbounds: []string{"service", "manual"},
+			Proxies: bridge.Proxies{VLESS: &bridge.VLESS{ID: id, Flow: flow}}}
 	}
-	start, err := client.Start(ctx, xraynode.StartRequest{Config: cfg, Users: []xraynode.User{user(oldID, "")}, ExcludeInbounds: []string{"manual"}})
+	start, err := client.Start(ctx, bridge.StartRequest{Config: cfg, Users: []bridge.User{user(oldID, "")}, ExcludeInbounds: []string{"manual"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,74 +84,74 @@ exec "$PAPILIO_TEST_CORE" "$@"
 	eventually(t, ctx, old)
 	eventually(t, ctx, excluded)
 
-	if _, err := client.SyncUsers(ctx, nil); !isNodeError(err, http.StatusBadRequest, "snapshot_required") {
+	if _, err := client.Replace(ctx, nil); !isNodeError(err, http.StatusBadRequest, "snapshot_required") {
 		t.Fatalf("nil snapshot is not explicit: %v", err)
 	}
-	info, err := client.SyncUsers(ctx, []xraynode.User{user(newID, "")})
+	info, err := client.Replace(ctx, []bridge.User{user(newID, "")})
 	if err != nil || info.ExecutionID == start.ExecutionID || old() || !updated() || !excluded() {
 		t.Fatalf("replacement did not change just the managed account: %+v, %v", info, err)
 	}
 
 	// The pinned native compiler rejects flow names it cannot serve. A failure
 	// after stopping the old core must restore the previous desired set.
-	_, err = client.SyncUsers(ctx, []xraynode.User{user(oldID, "unsupported-fixture-flow")})
+	_, err = client.Replace(ctx, []bridge.User{user(oldID, "unsupported-fixture-flow")})
 	if !isNodeError(err, http.StatusBadGateway, "snapshot_failed") {
 		t.Fatalf("failed replacement: %v", err)
 	}
-	restored, err := client.BaseInfo(ctx)
+	restored, err := client.Info(ctx)
 	if err != nil || !restored.Started || old() || !updated() || !excluded() {
 		t.Fatalf("bad snapshot disturbed previous accounts: %+v, %v", restored, err)
 	}
-	cleared, err := client.SyncUsers(ctx, empty)
+	cleared, err := client.Replace(ctx, empty)
 	if err != nil || cleared.ExecutionID == restored.ExecutionID || old() || updated() || !excluded() {
 		t.Fatalf("explicit empty snapshot affected the wrong inbound: %+v, %v", cleared, err)
 	}
 
 	// The same execution stays running throughout the two live API shapes.
-	if same, err := client.SyncUser(ctx, user(oldID, "")); err != nil || same != cleared || !old() {
+	if same, err := client.SyncOne(ctx, user(oldID, "")); err != nil || same != cleared || !old() {
 		t.Fatalf("single live account: %+v, %v", same, err)
 	}
 	stays := user(manualID, "")
 	stays.Email, stays.Inbounds = "untouched@example.test", []string{"service"}
-	if same, err := client.SyncUser(ctx, stays); err != nil || same != cleared {
+	if same, err := client.SyncOne(ctx, stays); err != nil || same != cleared {
 		t.Fatalf("independent live account: %+v, %v", same, err)
 	}
 	unaffected := check(managedPort, manualID)
 	eventually(t, ctx, unaffected)
 	change := user(newID, "")
-	invalid := []xraynode.UserChunk{{Index: 1, Last: true, Users: []xraynode.User{change}}}
-	if _, err := client.SyncUsersChunked(ctx, slices.Values(invalid)); !isNodeError(err, http.StatusBadRequest, "invalid_chunks") || !old() || updated() {
+	invalid := []bridge.UserChunk{{Index: 1, Last: true, Users: []bridge.User{change}}}
+	if _, err := client.SyncBatch(ctx, slices.Values(invalid)); !isNodeError(err, http.StatusBadRequest, "invalid_chunks") || !old() || updated() {
 		t.Fatalf("missing chunk mutated managed users: %v", err)
 	}
 	interrupted, abandon := context.WithCancel(ctx)
 	t.Cleanup(abandon)
-	if _, err := client.SyncUsersChunked(interrupted, func(yield func(xraynode.UserChunk) bool) {
-		yield(xraynode.UserChunk{Index: 0, Users: []xraynode.User{change}})
+	if _, err := client.SyncBatch(interrupted, func(yield func(bridge.UserChunk) bool) {
+		yield(bridge.UserChunk{Index: 0, Users: []bridge.User{change}})
 		abandon()
 	}); !errors.Is(err, context.Canceled) || !old() || updated() || !unaffected() {
 		t.Fatalf("abandoned chunk sequence mutated accounts: %v", err)
 	}
-	chunks := []xraynode.UserChunk{
-		{Index: 1, Users: []xraynode.User{change}},
-		{Index: 0, Users: []xraynode.User{{Email: "not-installed@example.test"}}},
+	chunks := []bridge.UserChunk{
+		{Index: 1, Users: []bridge.User{change}},
+		{Index: 0, Users: []bridge.User{{Email: "not-installed@example.test"}}},
 		{Index: 1, Last: true},
 	}
-	if same, err := client.SyncUsersChunked(ctx, slices.Values(chunks)); err != nil || same != cleared ||
+	if same, err := client.SyncBatch(ctx, slices.Values(chunks)); err != nil || same != cleared ||
 		old() || !updated() || !unaffected() || !excluded() {
 		t.Fatalf("chunked delta changed unrelated accounts or replaced the execution: %+v, %v", same, err)
 	}
-	if same, err := client.SyncUser(ctx, xraynode.User{Email: change.Email}); err != nil || same != cleared ||
+	if same, err := client.SyncOne(ctx, bridge.User{Email: change.Email}); err != nil || same != cleared ||
 		updated() || !unaffected() || !excluded() {
 		t.Fatalf("single-account removal touched unrelated users: %+v, %v", same, err)
 	}
 
 	// Rollback must restore the live account that was not in the last
 	// authoritative snapshot, not an earlier copy of the input.
-	if _, err := client.SyncUsers(ctx, []xraynode.User{user(oldID, "unsupported-fixture-flow")}); !isNodeError(err, http.StatusBadGateway, "snapshot_failed") || !unaffected() || updated() || !excluded() {
+	if _, err := client.Replace(ctx, []bridge.User{user(oldID, "unsupported-fixture-flow")}); !isNodeError(err, http.StatusBadGateway, "snapshot_failed") || !unaffected() || updated() || !excluded() {
 		t.Fatalf("rollback did not restore live changes: %v", err)
 	}
 
-	beforeCancel, err := client.BaseInfo(ctx)
+	beforeCancel, err := client.Info(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ exec "$PAPILIO_TEST_CORE" "$@"
 	defer disconnect()
 	finished := make(chan error, 1)
 	go func() {
-		_, err := client.SyncUsers(request, []xraynode.User{user(newID, "")})
+		_, err := client.Replace(request, []bridge.User{user(newID, "")})
 		finished <- err
 	}()
 	eventually(t, ctx, func() bool {
@@ -174,7 +174,7 @@ exec "$PAPILIO_TEST_CORE" "$@"
 		t.Fatalf("disconnect during admitted snapshot: %v", err)
 	}
 	eventually(t, ctx, func() bool {
-		info, err := client.BaseInfo(ctx)
+		info, err := client.Info(ctx)
 		return err == nil && info.Started && info.ExecutionID != beforeCancel.ExecutionID
 	})
 	if !updated() || unaffected() || !excluded() {
@@ -184,6 +184,6 @@ exec "$PAPILIO_TEST_CORE" "$@"
 }
 
 func isNodeError(err error, status int, code string) bool {
-	var api *xraynode.APIError
+	var api *bridge.APIError
 	return errors.As(err, &api) && api.Status == status && api.Code == code
 }

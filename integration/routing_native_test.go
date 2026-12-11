@@ -1,4 +1,4 @@
-package xraynode_test
+package integration_test
 
 import (
 	"context"
@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	xraynode "github.com/PapilioVPN/xray-node-bridge"
+	bridge "github.com/PapilioVPN/xray-node-bridge/bridge"
 )
 
 func TestNativeRoutingManagement(t *testing.T) {
@@ -32,16 +32,16 @@ func TestNativeRoutingManagement(t *testing.T) {
 	defer cancel()
 	socket := filepath.Join(work, "node.sock")
 	startCommand(t, ctx, daemon, "-socket", socket, "-xray", core)
-	client, err := xraynode.New(socket)
+	client, err := newClient(t, socket)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer client.CloseIdleConnections()
 	eventually(t, ctx, func() bool {
-		_, err := client.BaseInfo(ctx)
+		_, err := client.Info(ctx)
 		return err == nil
 	})
-	if _, err := client.ListRoutingRules(ctx); !isNodeError(err, http.StatusConflict, "not_running") {
+	if _, err := client.ListRules(ctx); !isNodeError(err, http.StatusConflict, "not_running") {
 		t.Fatalf("read without an execution: %v", err)
 	}
 
@@ -69,7 +69,7 @@ func TestNativeRoutingManagement(t *testing.T) {
 			"balancers":[{"tag":"group","selector":["local-"],"strategy":{"type":"roundRobin"}}]
 		}
 	}`, socksPort, a.Listener.Addr(), b.Listener.Addr())
-	startReq := xraynode.StartRequest{Config: cfg}
+	startReq := bridge.StartRequest{Config: cfg}
 	info, err := client.Start(ctx, startReq)
 	if err != nil || !info.Started {
 		t.Fatalf("start: %+v, %v", info, err)
@@ -94,9 +94,9 @@ func TestNativeRoutingManagement(t *testing.T) {
 		}
 		return string(body)
 	}
-	assertRules := func(want ...string) xraynode.RoutingRules {
+	assertRules := func(want ...string) bridge.Rules {
 		t.Helper()
-		rules, err := client.ListRoutingRules(ctx)
+		rules, err := client.ListRules(ctx)
 		var tags []string
 		for _, rule := range rules.Rules {
 			tags = append(tags, rule.RuleTag)
@@ -110,17 +110,17 @@ func TestNativeRoutingManagement(t *testing.T) {
 	if begin.ExecutionID != info.ExecutionID || begin.Rules[1].OutboundTag != "local-b" {
 		t.Fatalf("native list: %+v", begin)
 	}
-	group, err := client.GetBalancerInfo(ctx, "group")
+	group, err := client.Balancer(ctx, "group")
 	if err != nil || group.ExecutionID != info.ExecutionID || group.OverrideTarget != "" ||
 		!slices.Equal(slices.Sorted(slices.Values(group.PrincipleTarget)), []string{"local-a", "local-b"}) {
 		t.Fatalf("native balancer info: %+v, %v", group, err)
 	}
 
-	req := xraynode.TestRouteRequest{InboundTag: "fixture", TargetDomain: "balance.example.test", Network: "TCP"}
-	if err := client.OverrideBalancerTarget(ctx, "group", "local-b"); err != nil {
+	req := bridge.TestRequest{InboundTag: "fixture", TargetDomain: "balance.example.test", Network: "TCP"}
+	if err := client.OverrideBalancer(ctx, "group", "local-b"); err != nil {
 		t.Fatal(err)
 	}
-	group, err = client.GetBalancerInfo(ctx, "group")
+	group, err = client.Balancer(ctx, "group")
 	if err != nil || group.OverrideTarget != "local-b" || traffic(req.TargetDomain) != "second" {
 		t.Fatalf("override did not affect data traffic: %+v, %v", group, err)
 	}
@@ -135,7 +135,7 @@ func TestNativeRoutingManagement(t *testing.T) {
 	if err != nil || route.OutboundTag != "local-b" || route.TargetDomain != "" || route.InboundTag != "" || route.Network != "unknown" {
 		t.Fatalf("native selectors: %+v, %v", route, err)
 	}
-	udp := xraynode.TestRouteRequest{Network: "udp", TargetIP: "192.0.2.53", TargetPort: 53, Protocol: "dns",
+	udp := bridge.TestRequest{Network: "udp", TargetIP: "192.0.2.53", TargetPort: 53, Protocol: "dns",
 		User: "fixture-user", Attributes: map[string]string{"hint": "yes"}}
 	if route, err := client.TestRoute(ctx, udp); err != nil || route.Network != "udp" || route.OutboundTag != "local-b" {
 		t.Fatalf("native context did not match correct route: %+v, %v", route, err)
@@ -144,18 +144,18 @@ func TestNativeRoutingManagement(t *testing.T) {
 	if _, err := client.TestRoute(ctx, udp); !isNodeError(err, http.StatusNotFound, "no_route") {
 		t.Fatalf("context mismatch: %v", err)
 	}
-	if err := client.OverrideBalancerTarget(ctx, "group", ""); err != nil {
+	if err := client.OverrideBalancer(ctx, "group", ""); err != nil {
 		t.Fatal(err)
 	}
-	if group, err := client.GetBalancerInfo(ctx, "group"); err != nil || group.OverrideTarget != "" {
+	if group, err := client.Balancer(ctx, "group"); err != nil || group.OverrideTarget != "" {
 		t.Fatalf("could not clear override: %+v, %v", group, err)
 	}
 	if first, second := traffic(req.TargetDomain), traffic(req.TargetDomain); first == second {
 		t.Fatal("clearing override did not restore round robin")
 	}
 
-	newRule := xraynode.AddRoutingRuleRequest{Rule: json.RawMessage(`{"ruleTag":"new+rule","domain":["full:new.example.test"],"outboundTag":"local-b"}`)}
-	if err := client.AddRoutingRule(ctx, newRule); err != nil {
+	newRule := bridge.AddRequest{Rule: json.RawMessage(`{"ruleTag":"new+rule","domain":["full:new.example.test"],"outboundTag":"local-b"}`)}
+	if err := client.AddRule(ctx, newRule); err != nil {
 		t.Fatal(err)
 	}
 	assertRules("balanced", "", "udp", "new+rule")
@@ -166,27 +166,27 @@ func TestNativeRoutingManagement(t *testing.T) {
 		t.Fatalf("same-config attach replaced execution: %+v, %v", same, err)
 	}
 	assertRules("balanced", "", "udp", "new+rule")
-	if err := client.AddRoutingRule(ctx, newRule); !isNodeError(err, http.StatusConflict, "duplicate_rule") {
+	if err := client.AddRule(ctx, newRule); !isNodeError(err, http.StatusConflict, "duplicate_rule") {
 		t.Fatalf("duplicate rule: %v", err)
 	}
 	// The compiler accepts the balancing tag; Xray must reject a reset
 	// referencing the balancer that reset would remove.
-	badReset := xraynode.AddRoutingRuleRequest{ShouldReset: true,
+	badReset := bridge.AddRequest{ShouldReset: true,
 		Rule: json.RawMessage(`{"ruleTag":"broken","domain":["full:new.example.test"],"balancerTag":"group"}`)}
-	if err := client.AddRoutingRule(ctx, badReset); !isNodeError(err, http.StatusNotFound, "balancer_not_found") {
+	if err := client.AddRule(ctx, badReset); !isNodeError(err, http.StatusNotFound, "balancer_not_found") {
 		t.Fatalf("broken reset not rejected: %v", err)
 	}
-	if err := client.AddRoutingRule(ctx, xraynode.AddRoutingRuleRequest{Rule: json.RawMessage(`{"ruleTag":"invalid"}`), ShouldReset: true}); !isNodeError(err, http.StatusBadRequest, "invalid_rule") {
+	if err := client.AddRule(ctx, bridge.AddRequest{Rule: json.RawMessage(`{"ruleTag":"invalid"}`), ShouldReset: true}); !isNodeError(err, http.StatusBadRequest, "invalid_rule") {
 		t.Fatalf("invalid reset: %v", err)
 	}
 	assertRules("balanced", "", "udp", "new+rule")
-	if err := client.RemoveRoutingRule(ctx, "new+rule"); err != nil {
+	if err := client.RemoveRule(ctx, "new+rule"); err != nil {
 		t.Fatal(err)
 	}
-	if err := client.RemoveRoutingRule(ctx, "new+rule"); err != nil {
+	if err := client.RemoveRule(ctx, "new+rule"); err != nil {
 		t.Fatal("absent tagged rule was not idempotent:", err)
 	}
-	if err := client.RemoveRoutingRule(ctx, ""); !isNodeError(err, http.StatusBadRequest, "invalid_selection") {
+	if err := client.RemoveRule(ctx, ""); !isNodeError(err, http.StatusBadRequest, "invalid_selection") {
 		t.Fatalf("missing rule tag: %v", err)
 	}
 	assertRules("balanced", "", "udp")
@@ -195,19 +195,19 @@ func TestNativeRoutingManagement(t *testing.T) {
 	}
 
 	newRule.ShouldReset = true
-	if err := client.AddRoutingRule(ctx, newRule); err != nil {
+	if err := client.AddRule(ctx, newRule); err != nil {
 		t.Fatal(err)
 	}
 	assertRules("new+rule")
-	if _, err := client.GetBalancerInfo(ctx, "group"); !isNodeError(err, http.StatusNotFound, "balancer_not_found") {
+	if _, err := client.Balancer(ctx, "group"); !isNodeError(err, http.StatusNotFound, "balancer_not_found") {
 		t.Fatalf("reset kept a balancer: %v", err)
 	}
 	cfg = strings.ReplaceAll(cfg, "balanced", "reloaded")
-	if same, err := client.Start(ctx, xraynode.StartRequest{Config: cfg}); err != nil || same != info {
+	if same, err := client.Start(ctx, bridge.StartRequest{Config: cfg}); err != nil || same != info {
 		t.Fatalf("config-defined routing reload replaced execution: %+v, %v", same, err)
 	}
 	assertRules("reloaded", "", "udp")
-	if group, err := client.GetBalancerInfo(ctx, "group"); err != nil || group.OverrideTarget != "" {
+	if group, err := client.Balancer(ctx, "group"); err != nil || group.OverrideTarget != "" {
 		t.Fatalf("config-defined reload did not restore balancer: %+v, %v", group, err)
 	}
 }
