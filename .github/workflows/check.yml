@@ -26,7 +26,7 @@ jobs:
           fixture="$RUNNER_TEMP/bridge-fixture"
           bash scripts/ci/native-fixture.sh "$fixture"
           curl -fsSL --retry 2 --max-time 30 \
-            https://raw.githubusercontent.com/PapilioVPN/xray-node/e0319817ac4fc1e326057cc3af83dee97bca998e/internal/grpcapi/nodev1/node.proto |
+            https://raw.githubusercontent.com/PapilioVPN/xray-node/ffcc58d450ff1346334bed08a8b367bd6349647f/internal/grpcapi/nodev1/node.proto |
             cmp - internal/grpcapi/nodev1/node.proto
           export XRAY_NODE_TEST_BINARY="$fixture/xray-node/bin/xray-node"
           export XRAY_TEST_BINARY="$fixture/xray-node/bin/xray"
