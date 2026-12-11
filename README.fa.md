@@ -4,27 +4,30 @@
     <img src="assets/banner-light.png" width="100%" alt="PapilioVPN Xray Node Bridge">
   </picture>
   <h1>Xray Node Bridge</h1>
-  <p lang="fa" dir="rtl">کلاینت Go برای رابط مدیریتی Xray Node.</p>
-  <p><a href="#quickstart">شروع سریع</a> · <a href="CONTRIBUTING.md">مشارکت</a> · <a href="README.md" lang="en">English</a> · <strong lang="fa">فارسی</strong></p>
+  <p lang="fa" dir="rtl">کتابخانهٔ Go برای اتصال به Xray Node.</p>
+  <p align="center">
+    <a href="README.md" lang="en"><img src="assets/flags/gb.svg" width="24" alt=""> English</a> ·
+    <strong lang="fa"><img src="assets/flags/ir-lion-and-sun.svg" width="24" alt=""> فارسی</strong> ·
+    <a href="README.ru.md" lang="ru"><img src="assets/flags/ru.svg" width="24" alt=""> Русский</a> ·
+    <a href="README.zh-CN.md" lang="zh-CN"><img src="assets/flags/cn.svg" width="24" alt=""> 简体中文</a>
+  </p>
 </div>
 
 <div dir="rtl" lang="fa">
 
-<a name="quickstart"></a>
+## نصب
 
-## شروع سریع
-
-با Go 1.26.11 یا جدیدتر، این نسخهٔ محلی را به ماژول Go برنامه اضافه کنید.
-Bridge هنوز منتشر نشده است.
+در ماژول Go خود، با Go 1.26.11 یا جدیدتر اجرا کنید.
 
 ```sh
-go mod edit -replace github.com/PapilioVPN/xray-node-bridge=/absolute/path/to/xray-node-bridge
-go get github.com/PapilioVPN/xray-node-bridge@v0.0.0
+go get github.com/PapilioVPN/xray-node-bridge/bridge@v0.1.0-alpha.1
 ```
 
-این نمونه را در `main.go` ذخیره کنید و در حالی که سرویس Xray Node در حال
-اجراست، دستور `XRAY_NODE_SOCKET=/absolute/path/to/node.sock go run .` را بزنید.
-پیش از شروع فرایند مدیریت‌شدهٔ Xray، نمونه `false` چاپ می‌کند.
+## نمونهٔ استفاده
+
+می‌توانید از سوکت مدیریتی HTTP یا سوکت جداگانهٔ gRPC استفاده کنید. [راهنمای اتصال](docs/packages.md) را ببینید.
+
+نمونه را روی یک Node آزمایشی اجرا کنید. Xray را با کانفیگ خالی راه می‌اندازد.
 
 ```go
 package main
@@ -34,34 +37,45 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"time"
 
-	xraynode "github.com/PapilioVPN/xray-node-bridge"
+	"github.com/PapilioVPN/xray-node-bridge/bridge"
 )
 
 func main() {
-	client, err := xraynode.New(os.Getenv("XRAY_NODE_SOCKET"))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	client, err := bridge.New(os.Getenv("XRAY_NODE_SOCKET"))
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer client.CloseIdleConnections()
 
-	info, err := client.BaseInfo(context.Background())
+	if _, err := client.Start(ctx, bridge.StartRequest{Config: `{}`}); err != nil {
+		log.Fatal(err)
+	}
+	info, err := client.Info(ctx)
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Println(info.Started)
+	fmt.Printf("Node version: %s\nCore version: %s\n", info.NodeVersion, info.CoreVersion)
 }
 ```
 
-کلاینت از طریق سوکت خصوصی یونیکس سرویس، `Start`، `BaseInfo`، `Stop` و
-`Logs` را در دسترس می‌گذارد. جریان لاگ را پس از استفاده ببندید. اگر پاسخ
-Start نرسید، قبل از درخواست جدید وضعیت را با BaseInfo بررسی کنید.
+```sh
+XRAY_NODE_SOCKET=/absolute/path/to/node.sock go run .
+```
 
-برای خواندن و بازنشانی ترافیک، آدرس‌های آنلاین، تأخیر و آمار میزبان و هسته، [مستند آمار](docs/statistics.md) را ببینید.
+## مستندات
 
-برای تغییر زنده و جایگزینی کامل حساب‌ها، [مستند همگام‌سازی کاربران](docs/accounts.md) را ببینید.
+[پکیج‌ها](docs/packages.md)
 
-فراخوانی‌های تایپ‌شدهٔ قواعد، آزمون مسیر و متعادل‌کننده‌ها در [مستند مسیریابی](docs/routing.md) آمده‌اند.
+مستندات [همگام‌سازی حساب‌ها](docs/accounts.md)، [آمار](docs/statistics.md) و [مسیریابی](docs/routing.md) را ببینید.
+
+## مشارکت
+
+[راهنمای مشارکت](CONTRIBUTING.md) را بخوانید.
 
 ## مجوز
 
