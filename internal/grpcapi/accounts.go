@@ -12,6 +12,16 @@ import (
 )
 
 func (c *Client) Start(ctx context.Context, req contract.StartRequest) (contract.Info, error) {
+	out, err := c.node.Start(ctx, encodeStart(req), grpc.MaxCallSendMsgSize(maxMessageBytes))
+	return info(ctx, out, err)
+}
+
+func (c *Client) ValidateConfig(ctx context.Context, req contract.StartRequest) error {
+	_, err := c.node.ValidateConfig(ctx, encodeStart(req), grpc.MaxCallSendMsgSize(maxMessageBytes))
+	return decodeError(ctx, err)
+}
+
+func encodeStart(req contract.StartRequest) *nodev1.StartRequest {
 	p := &nodev1.StartRequest{Config: req.Config, KeepAliveSeconds: req.KeepAlive,
 		ExcludeInbounds: req.ExcludeInbounds}
 	if req.Users != nil {
@@ -27,8 +37,7 @@ func (c *Client) Start(ctx context.Context, req contract.StartRequest) (contract
 			p.InitialAccounts[tag] = &nodev1.NativeAccounts{Json: items}
 		}
 	}
-	out, err := c.node.Start(ctx, p, grpc.MaxCallSendMsgSize(maxMessageBytes))
-	return info(ctx, out, err)
+	return p
 }
 
 func (c *Client) SyncOne(ctx context.Context, user contract.User) (contract.Info, error) {

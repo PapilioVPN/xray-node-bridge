@@ -19,6 +19,11 @@ type Client struct {
 
 type nodeClient interface {
 	Start(context.Context, StartRequest) (Info, error)
+	ValidateConfig(context.Context, StartRequest) error
+	ListInbounds(context.Context) (HandlerTags, error)
+	ListOutbounds(context.Context) (HandlerTags, error)
+	CountInboundUsers(context.Context, string) (InboundUserCount, error)
+	HasInboundUser(context.Context, string, string) (InboundMembership, error)
 	Info(context.Context) (Info, error)
 	Stop(context.Context) error
 	SyncOne(context.Context, User) (Info, error)

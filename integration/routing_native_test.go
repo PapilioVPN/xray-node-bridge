@@ -132,8 +132,13 @@ func TestNativeRoutingManagement(t *testing.T) {
 	only := req
 	only.FieldSelectors, only.PublishResult = []string{"outbound"}, true
 	route, err = client.TestRoute(ctx, only)
-	if err != nil || route.OutboundTag != "local-b" || route.TargetDomain != "" || route.InboundTag != "" || route.Network != "unknown" {
+	if err != nil || route.OutboundTag != "local-b" || route.TargetDomain != "" || route.InboundTag != "" || route.Network != "" {
 		t.Fatalf("native selectors: %+v, %v", route, err)
+	}
+	only.Network, only.FieldSelectors = "", []string{"outbound", "net"}
+	route, err = client.TestRoute(ctx, only)
+	if err != nil || route.OutboundTag != "local-b" || route.Network != "unknown" {
+		t.Fatalf("selected unknown network: %+v, %v", route, err)
 	}
 	udp := bridge.TestRequest{Network: "udp", TargetIP: "192.0.2.53", TargetPort: 53, Protocol: "dns",
 		User: "fixture-user", Attributes: map[string]string{"hint": "yes"}}

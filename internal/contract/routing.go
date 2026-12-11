@@ -36,7 +36,7 @@ type RouteResult struct {
 	OutboundTag       string   `json:"outbound_tag"`
 	OutboundGroupTags []string `json:"outbound_group_tags"`
 	InboundTag        string   `json:"inbound_tag"`
-	Network           string   `json:"network"`
+	Network           string   `json:"network,omitempty"`
 	TargetDomain      string   `json:"target_domain"`
 }
 
