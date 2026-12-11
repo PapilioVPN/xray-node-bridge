@@ -41,15 +41,15 @@ protocol fallback or automatic application-level retry.
 
 Both sockets manage the same Node execution. The gRPC socket is Unix-local
 and protected by filesystem ownership. Bridge never connects to Xray Core's
-internal gRPC service. The management gRPC service is available starting with
-[Xray Node v0.1.0-alpha.2](https://github.com/PapilioVPN/xray-node/releases/tag/v0.1.0-alpha.2).
+internal gRPC service. The supported production pairing is Bridge v1 with
+[Xray Node v1](https://github.com/PapilioVPN/xray-node/releases/tag/v1.0.0).
+The package import path is unchanged from the alpha releases.
 
 The **internal/grpcapi/nodev1/node.proto** snapshot matches the
-[Node schema](https://github.com/PapilioVPN/xray-node/blob/e0319817ac4fc1e326057cc3af83dee97bca998e/internal/grpcapi/nodev1/node.proto) byte for byte. To regenerate bindings, run
+[Node schema](https://github.com/PapilioVPN/xray-node/blob/v1.0.0/internal/grpcapi/nodev1/node.proto) byte for byte. To regenerate bindings, run
 **bash scripts/ci/generate-grpc.sh** with protoc 32.1, protoc-gen-go v1.36.12
 and protoc-gen-go-grpc v1.6.1.
 
-Validation and inventory require Xray Node v0.1.0-alpha.3 or later.
 Validation does not replace the current execution or reserve ports. Inventory
 contains tags, counts or one membership result and carries the execution ID.
 It never returns an account's credentials.

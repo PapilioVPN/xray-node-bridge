@@ -40,7 +40,7 @@ jobs:
           RELEASE_NOTES: ${{ inputs.notes }}
         run: |
           set -u
-          [[ "$TAG" =~ ^v0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]
+          [[ "$TAG" =~ ^v[01]\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]
           [[ "$CHECK_RUN_ID" =~ ^[0-9]+$ ]]
           test -n "$RELEASE_NOTES"
           run="repos/$GH_REPO/actions/runs/$CHECK_RUN_ID"
