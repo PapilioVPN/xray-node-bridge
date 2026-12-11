@@ -2,10 +2,6 @@ package xraynode
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 )
@@ -63,27 +59,27 @@ type OnlineIPs struct {
 }
 
 func (c *Client) BackendStats(ctx context.Context) (BackendStats, error) {
-	return getStats[BackendStats](ctx, c, http.MethodGet, "/stats/runtime", 16<<10)
+	return fetch[BackendStats](ctx, c, http.MethodGet, "/stats/runtime", nil, 16<<10)
 }
 
 func (c *Client) ReadTraffic(ctx context.Context, s TrafficSelection) (TrafficStats, error) {
-	return getStats[TrafficStats](ctx, c, http.MethodGet, "/stats/traffic?"+s.query(), maxStatsReply)
+	return fetch[TrafficStats](ctx, c, http.MethodGet, "/stats/traffic?"+s.query(), nil, maxNativeJSONReply)
 }
 
 // ResetTraffic obtains and zeroes the selected native counters. Do not retry
 // on an interrupted or unconfirmed result: the original reset may have executed.
 func (c *Client) ResetTraffic(ctx context.Context, s TrafficSelection) (TrafficStats, error) {
-	return getStats[TrafficStats](ctx, c, http.MethodPost, "/stats/traffic/reset?"+s.query(), maxStatsReply)
+	return fetch[TrafficStats](ctx, c, http.MethodPost, "/stats/traffic/reset?"+s.query(), nil, maxNativeJSONReply)
 }
 
 func (c *Client) UserOnlineCount(ctx context.Context, email string) (OnlineCount, error) {
 	path := "/stats/online/count?" + url.Values{"email": {email}}.Encode()
-	return getStats[OnlineCount](ctx, c, http.MethodGet, path, 16<<10)
+	return fetch[OnlineCount](ctx, c, http.MethodGet, path, nil, 16<<10)
 }
 
 func (c *Client) UserOnlineIPs(ctx context.Context, email string) (OnlineIPs, error) {
 	path := "/stats/online/ips?" + url.Values{"email": {email}}.Encode()
-	return getStats[OnlineIPs](ctx, c, http.MethodGet, path, maxStatsReply)
+	return fetch[OnlineIPs](ctx, c, http.MethodGet, path, nil, maxNativeJSONReply)
 }
 
 func (s TrafficSelection) query() string {
@@ -92,26 +88,4 @@ func (s TrafficSelection) query() string {
 		q.Set("name", *s.Name)
 	}
 	return q.Encode()
-}
-
-// Native protobuf responses are limited to 64 MiB. JSON may be larger
-// after escaping and after expanding records into named fields.
-const maxStatsReply = 512 << 20
-
-func getStats[T any](ctx context.Context, c *Client, method, path string, limit int64) (T, error) {
-	var result T
-	r, err := c.call(ctx, method, path, nil, http.StatusOK)
-	if err != nil {
-		return result, err
-	}
-	defer r.Body.Close()
-	reader := &io.LimitedReader{R: r.Body, N: limit + 1}
-	dec := json.NewDecoder(reader)
-	if err := dec.Decode(&result); err != nil {
-		return result, fmt.Errorf("decode Xray Node statistics: %w", err)
-	}
-	if err := dec.Decode(new(json.RawMessage)); err != io.EOF || reader.N == 0 {
-		return result, errors.New("invalid or oversized Xray Node stats reply")
-	}
-	return result, nil
 }

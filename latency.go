@@ -24,6 +24,6 @@ type OutboundLatency struct {
 // OutboundLatency returns existing Xray observations. Empty name selects
 // all eligible outbounds. The call does not trigger a new probe.
 func (c *Client) OutboundLatency(ctx context.Context, name string) (OutboundLatency, error) {
-	return getStats[OutboundLatency](ctx, c, http.MethodGet,
-		"/stats/latency?"+url.Values{"name": {name}}.Encode(), maxStatsReply)
+	return fetch[OutboundLatency](ctx, c, http.MethodGet,
+		"/stats/latency?"+url.Values{"name": {name}}.Encode(), nil, maxNativeJSONReply)
 }

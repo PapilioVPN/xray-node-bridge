@@ -59,6 +59,8 @@ See [statistics](docs/statistics.md) for traffic reads and resets, online addres
 
 See [account synchronization](docs/accounts.md) for live changes and full snapshots.
 
+See [routing](docs/routing.md) for the typed rule, route-test, and balancer calls.
+
 ## License
 
 [GNU General Public License version 3](LICENSE)

@@ -167,3 +167,25 @@ func decode(input io.Reader, dst any) error {
 	}
 	return json.Unmarshal(data, dst)
 }
+
+// Native protobuf responses are limited to 64 MiB. JSON may be larger
+// after escaping and after expanding records into named fields.
+const maxNativeJSONReply = 512 << 20
+
+func fetch[T any](ctx context.Context, c *Client, method, path string, body any, limit int64) (T, error) {
+	var result T
+	r, err := c.call(ctx, method, path, body, http.StatusOK)
+	if err != nil {
+		return result, err
+	}
+	defer r.Body.Close()
+	reader := &io.LimitedReader{R: r.Body, N: limit + 1}
+	dec := json.NewDecoder(reader)
+	if err := dec.Decode(&result); err != nil {
+		return result, fmt.Errorf("decode Xray Node response: %w", err)
+	}
+	if err := dec.Decode(new(json.RawMessage)); err != io.EOF || reader.N == 0 {
+		return result, errors.New("invalid or oversized Xray Node response")
+	}
+	return result, nil
+}
