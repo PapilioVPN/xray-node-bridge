@@ -18,7 +18,7 @@
 В вашем модуле Go с версией 1.26.11 или новее:
 
 ```sh
-go get github.com/PapilioVPN/xray-node-bridge/bridge@v0.1.0-alpha.1
+go get github.com/PapilioVPN/xray-node-bridge/bridge@v0.1.0-alpha.2
 ```
 
 ## Пример использования

@@ -18,7 +18,7 @@
 在使用 Go 1.26.11 或更高版本的模块中运行：
 
 ```sh
-go get github.com/PapilioVPN/xray-node-bridge/bridge@v0.1.0-alpha.1
+go get github.com/PapilioVPN/xray-node-bridge/bridge@v0.1.0-alpha.2
 ```
 
 ## 使用示例
