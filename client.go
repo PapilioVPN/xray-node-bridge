@@ -96,11 +96,15 @@ func (c *Client) Stop(ctx context.Context) error {
 	return r.Body.Close()
 }
 
-func (c *Client) info(ctx context.Context, method, path string, body *StartRequest, info *Info) error {
+func (c *Client) info(ctx context.Context, method, path string, body any, info *Info) error {
 	r, err := c.call(ctx, method, path, body, http.StatusOK)
 	if err != nil {
 		return err
 	}
+	return readInfo(r, info)
+}
+
+func readInfo(r *http.Response, info *Info) error {
 	defer r.Body.Close()
 	if err := decode(r.Body, info); err != nil {
 		return fmt.Errorf("decode Xray Node state: %w", err)
@@ -111,25 +115,29 @@ func (c *Client) info(ctx context.Context, method, path string, body *StartReque
 	return nil
 }
 
-func (c *Client) call(ctx context.Context, method, path string, input *StartRequest, want int) (*http.Response, error) {
+func (c *Client) call(ctx context.Context, method, path string, input any, want int) (*http.Response, error) {
 	return request(ctx, c.http, method, "http://xray-node/v1"+path, input, want)
 }
 
-func request(ctx context.Context, client *http.Client, method, endpoint string, input *StartRequest, want int) (*http.Response, error) {
+func request(ctx context.Context, client *http.Client, method, endpoint string, input any, want int) (*http.Response, error) {
 	var body io.Reader
 	if input != nil {
 		data, err := json.Marshal(input)
 		if err != nil {
-			return nil, fmt.Errorf("encode Start: %w", err)
+			return nil, fmt.Errorf("encode Xray Node request: %w", err)
 		}
 		body = bytes.NewReader(data)
 	}
+	return requestBody(ctx, client, method, endpoint, body, "application/json", want)
+}
+
+func requestBody(ctx context.Context, client *http.Client, method, endpoint string, body io.Reader, contentType string, want int) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil {
 		return nil, err
 	}
-	if input != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", contentType)
 	}
 	r, err := client.Do(req)
 	if err != nil {
